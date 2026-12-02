@@ -285,6 +285,13 @@ export interface Session {
   // Token usage, once a step has reported any. Absent for a session whose
   // model has no configured window — the agent sends nothing to show.
   usage?: UsageState;
+  // The summary a compaction left in place of the history before it. Absent
+  // until the session has been compacted. The turns before it stay on screen;
+  // `compactionAfter` says how many of them come first.
+  compaction?: string;
+  compactionAfter?: number;
+  // True while the agent is summarizing this session's history.
+  compacting?: boolean;
   // Follow-up messages queued while a turn is running.
   followups?: string[];
   createdAt: number;

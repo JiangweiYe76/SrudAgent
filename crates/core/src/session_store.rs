@@ -25,10 +25,10 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use srud_sandbox::SandboxLevel;
 
+use crate::context;
 use crate::session_event::{Logged, SessionEvent};
 use crate::session_log::{describe, RecordError};
 use crate::types::{ResponseItem, Role, SessionId, TurnEndReason, TurnId};
-
 /// Where one session's log lives, and what to write in it.
 ///
 /// Holds the open file rather than a path it reopens per record: the log is
@@ -320,6 +320,17 @@ pub struct Loaded {
     pub history: Vec<ResponseItem>,
     /// What a client replaying the session should be shown, oldest first.
     pub conversation: Vec<SessionEvent>,
+    /// The summary the history was compacted into, when a compaction happened.
+    ///
+    /// The records before the compaction are not part of the history, but they
+    /// are still replayed: the model no longer reads those turns, and a reader
+    /// may still want them.
+    pub compaction: Option<String>,
+    /// How many turns a replayed conversation has before the compaction.
+    ///
+    /// A client places the summary after them: everything before is kept for
+    /// reading, and everything after is what the model still receives.
+    pub compaction_after_turns: Option<u32>,
     /// How each turn ended, oldest first.
     ///
     /// A client being shown a session has no `session/prompt` response to close
@@ -432,7 +443,8 @@ fn summarize_log(log: &ReadLog) -> Result<Summary, LoadError> {
             | SessionEvent::Item { .. }
             | SessionEvent::TurnEnded { .. }
             | SessionEvent::UsageRecorded { .. }
-            | SessionEvent::TurnDiscarded { .. } => {}
+            | SessionEvent::TurnDiscarded { .. }
+            | SessionEvent::Compaction { .. } => {}
         }
         updated_at = Some(entry.time);
     }
@@ -525,6 +537,19 @@ fn rebuild(log: &ReadLog, stopped: bool) -> Result<Loaded, LoadError> {
         return Err(LoadError::NoSession);
     };
 
+    // The summary the last compaction stood in for the history, when one ran.
+    // The last compaction, and where its record sits. The summary stands in for
+    // the history before it, while the conversation before it is still replayed:
+    // the model no longer reads those turns, but a reader may still want them.
+    let compaction_at = log
+        .entries
+        .iter()
+        .rposition(|entry| matches!(entry.event, SessionEvent::Compaction { .. }));
+    let compaction = compaction_at.and_then(|index| match &log.entries[index].event {
+        SessionEvent::Compaction { summary } => Some(summary.clone()),
+        _ => None,
+    });
+
     let mut title = None;
     // The model the session runs on, as last chosen. Read here for the same
     // reason the title is: it changes after the session exists, so the last
@@ -540,18 +565,21 @@ fn rebuild(log: &ReadLog, stopped: bool) -> Result<Loaded, LoadError> {
     // The sandbox level the session runs under, as last chosen. An absent record
     // means the session never wrote one, and the default level applies.
     let mut sandbox = SandboxLevel::default();
-    // Every recorded entry, with the turn it was written in.
-    let mut items: Vec<(TurnId, &SessionEvent)> = Vec::new();
+    // Every recorded entry, with the turn it was written in and where it sits.
+    let mut items: Vec<(usize, TurnId, &SessionEvent)> = Vec::new();
     let mut turn_ends: Vec<TurnEnd> = Vec::new();
     let mut discarded: Vec<TurnId> = Vec::new();
 
-    for entry in &log.entries {
+    for (index, entry) in log.entries.iter().enumerate() {
         match &entry.event {
             SessionEvent::Title { title: last } => title = last.clone(),
             SessionEvent::Model { model: last } => model = last.clone(),
             SessionEvent::Thinking { level } => thinking = level.clone(),
             SessionEvent::System { content } => instruction = Some(content.clone()),
             SessionEvent::Sandbox { mode } => sandbox = *mode,
+            // What the record says travels in `compaction` above; the record
+            // itself is only the boundary history stops at.
+            SessionEvent::Compaction { .. } => {}
             SessionEvent::TurnEnded {
                 turn_id,
                 reason,
@@ -577,13 +605,13 @@ fn rebuild(log: &ReadLog, stopped: bool) -> Result<Loaded, LoadError> {
             | SessionEvent::UsageRecorded { turn_id, .. }
             | SessionEvent::StepStarted { turn_id, .. }
             | SessionEvent::StepEnded { turn_id, .. } => {
-                items.push((*turn_id, &entry.event));
+                items.push((index, *turn_id, &entry.event));
             }
             SessionEvent::Session { .. } | SessionEvent::TurnStarted { .. } => {}
         }
     }
 
-    let mut kept: Vec<&SessionEvent> = Vec::new();
+    let mut kept: Vec<(usize, &SessionEvent)> = Vec::new();
     // The turns an entry still in the history belongs to, in the order they
     // appear: the only turns a reader can still be missing the end of.
     let mut held: Vec<TurnId> = Vec::new();
@@ -591,7 +619,7 @@ fn rebuild(log: &ReadLog, stopped: bool) -> Result<Loaded, LoadError> {
     // output that turn produced, and stops being read. Later turns still written
     // are their own history, and keep it.
     let mut cutting = false;
-    for (turn_id, event) in &items {
+    for (index, turn_id, event) in &items {
         // A discarded turn gives back the message it answered and every image
         // that came with it, and nothing else. Its first other entry is the one
         // point in the history where what it was asked ends and what it answered
@@ -615,9 +643,9 @@ fn rebuild(log: &ReadLog, stopped: bool) -> Result<Loaded, LoadError> {
         // conversation no longer has.
         if !mine {
             cutting = false;
-            kept.push(event);
+            kept.push((*index, event));
         } else if asked && !cutting {
-            kept.push(event);
+            kept.push((*index, event));
         } else {
             cutting = true;
             continue;
@@ -645,8 +673,9 @@ fn rebuild(log: &ReadLog, stopped: bool) -> Result<Loaded, LoadError> {
 
     // A session that has not stopped has nothing to repair: what the log is
     // missing is what has not happened yet.
+    let kept_events: Vec<&SessionEvent> = kept.iter().map(|(_, event)| *event).collect();
     let repairs = if stopped {
-        repairs(&kept, &open)
+        repairs(&kept_events, &open)
     } else {
         Vec::new()
     };
@@ -670,20 +699,54 @@ fn rebuild(log: &ReadLog, stopped: bool) -> Result<Loaded, LoadError> {
     // The repairs that carry an item are part of both the history and the
     // conversation; the one that only closes a turn is in neither, since a turn
     // boundary is not something the model or the client is shown.
-    let ordered = kept.iter().copied().chain(
-        repairs
-            .iter()
-            .filter(|event| event.history_item().is_some()),
-    );
+    let repair_items = repairs
+        .iter()
+        .filter(|event| event.history_item().is_some());
 
-    let history = ordered
-        .clone()
+    // The model reads the summary in place of everything before the last
+    // compaction; a client still sees that part of the conversation.
+    let mut history: Vec<ResponseItem> = kept
+        .iter()
+        .filter(|(index, _)| compaction_at.is_none_or(|at| *index > at))
+        .map(|(_, event)| *event)
+        .chain(repair_items)
         .filter_map(|event| event.history_item().cloned())
         .collect();
+    // The summary replaces everything the compaction took with it, and a fresh
+    // env-context block opens the reduced history: the one the old history held
+    // went in the summary, and the model still needs to know where it works.
+    if let Some(summary) = &compaction {
+        history.insert(0, context::summary_item(summary));
+        history.insert(0, context::item(&cwd, None));
+    }
     // Context blocks are part of what a client is shown: they describe the
     // session, and a transcript that dropped them would lose what the model was
     // told about where and when it was working.
-    let conversation = ordered.cloned().collect();
+    let conversation: Vec<SessionEvent> = kept
+        .iter()
+        .map(|(_, event)| (*event).clone())
+        .chain(
+            repairs
+                .iter()
+                .filter(|event| event.history_item().is_some())
+                .cloned(),
+        )
+        .collect();
+
+    // How many completed turns a client has before the compaction marker: the
+    // turns whose entries sit before the record.
+    let compaction_after_turns = compaction_at.map(|at| {
+        let mut seen = std::collections::HashSet::new();
+        for (index, event) in &kept {
+            if *index >= at {
+                continue;
+            }
+            if let Some(turn_id) = event.turn_id() {
+                seen.insert(turn_id);
+            }
+        }
+        seen.len() as u32
+    });
 
     Ok(Loaded {
         session_id,
@@ -696,6 +759,8 @@ fn rebuild(log: &ReadLog, stopped: bool) -> Result<Loaded, LoadError> {
         sandbox,
         history,
         conversation,
+        compaction,
+        compaction_after_turns,
         turn_ends,
         repairs,
         next_turn: next_turn_of(log),
@@ -1201,6 +1266,95 @@ mod tests {
             reason,
             error: None,
         }
+    }
+
+    #[test]
+    fn a_compaction_replaces_the_history_recorded_before_it() {
+        let (first, second) = (TurnId(1), TurnId(2));
+        let log = log_of(vec![
+            opening(),
+            SessionEvent::TurnStarted { turn_id: first },
+            said(first, "hello"),
+            answered(first, "first answer"),
+            SessionEvent::TurnEnded {
+                turn_id: first,
+                reason: TurnEndReason::Completed,
+                error: None,
+            },
+            SessionEvent::compaction("## Goal\nfix"),
+            SessionEvent::TurnStarted { turn_id: second },
+            said(second, "again"),
+            answered(second, "second answer"),
+            SessionEvent::TurnEnded {
+                turn_id: second,
+                reason: TurnEndReason::Completed,
+                error: None,
+            },
+        ]);
+
+        let loaded = rebuild(&log, true).expect("a session");
+
+        assert_eq!(loaded.compaction.as_deref(), Some("## Goal\nfix"));
+        assert_eq!(
+            loaded.history.len(),
+            4,
+            "an env block and the summary, then what came after: {:?}",
+            loaded.history
+        );
+        assert!(
+            crate::context::is_item(&loaded.history[0]),
+            "the env block opens the reduced history"
+        );
+        assert!(
+            crate::context::is_item(&loaded.history[1]),
+            "the summary is context rather than something the user said"
+        );
+        assert_eq!(loaded.history[2], ResponseItem::user("again"));
+        assert_eq!(loaded.history[3], ResponseItem::assistant("second answer"));
+        assert_eq!(loaded.compaction_after_turns, Some(1));
+        assert!(
+            loaded.conversation.iter().any(|event| matches!(
+                event,
+                SessionEvent::Item {
+                    item: ResponseItem::Message { content, .. },
+                    ..
+                } if content == "hello"
+            )),
+            "a client still sees the turns the compaction replaced"
+        );
+        assert!(loaded.repairs.is_empty(), "{:?}", loaded.repairs);
+        assert_eq!(loaded.next_turn, TurnId(3), "turn numbering continues");
+    }
+
+    #[test]
+    fn the_last_compaction_is_the_one_the_history_starts_from() {
+        let (first, second) = (TurnId(1), TurnId(2));
+        let log = log_of(vec![
+            opening(),
+            SessionEvent::TurnStarted { turn_id: first },
+            said(first, "first"),
+            answered(first, "first answer"),
+            SessionEvent::compaction("first summary"),
+            SessionEvent::TurnStarted { turn_id: second },
+            said(second, "second"),
+            answered(second, "second answer"),
+            SessionEvent::compaction("second summary"),
+        ]);
+
+        let loaded = rebuild(&log, false).expect("a session");
+
+        assert_eq!(loaded.compaction.as_deref(), Some("second summary"));
+        assert_eq!(
+            loaded.history.len(),
+            2,
+            "only the later summary stands: {:?}",
+            loaded.history
+        );
+        assert_eq!(
+            loaded.compaction_after_turns,
+            Some(2),
+            "both turns came before the later compaction"
+        );
     }
 
     #[test]

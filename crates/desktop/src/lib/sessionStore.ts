@@ -26,6 +26,7 @@ import {
 } from './providers';
 import {
   cancelTurn,
+  compactSession as requestCompact,
   deleteSession as requestDelete,
   forkSession as requestFork,
   initialize,
@@ -47,6 +48,8 @@ import {
   sendPrompt,
   steerTurn as requestSteer,
   SESSION_NOT_FOUND,
+  SRUD_SESSION_COMPACTED,
+  SRUD_SESSION_COMPACTION_DELTA,
   SRUD_SESSION_MCP_STATUS,
   setSessionTitle,
   type Json,
@@ -718,6 +721,9 @@ interface SessionState {
   // place. The message the turn answered stays where it is, and the new answer
   // fills the same turn when it arrives.
   regenerateTurn: (turn: Turn) => void;
+  // Replaces the active session's history with a summary of it. The agent asks
+  // its own model for the summary; the turns on screen give way to it.
+  compactSession: () => void;
   // Asks for the active session's selectors again when the provider catalog
   // has moved on since they were read.
   refreshOptions: () => void;
@@ -813,6 +819,113 @@ function parseMcpStatus(params: Json): McpStatus | null {
       })
     : [];
   return { state: params.state, servers };
+}
+
+// Records the summary a session was compacted into, without touching its turns.
+// Starts a compaction on screen before the agent answers: an empty card appears
+// after the current turns and fills as chunks arrive, so the reader sees the
+// work rather than a disabled button.
+function beginCompaction(localId: string) {
+  useSessionStore.setState((s) => ({
+    sessions: s.sessions.map((session) =>
+      session.id === localId
+        ? {
+            ...session,
+            compacting: true,
+            compaction: '',
+            compactionAfter: session.turns.length,
+            ...(session.usage ? { usage: { ...session.usage, used: 0 } } : {}),
+          }
+        : session,
+    ),
+  }));
+}
+
+// Appends one chunk to the summary the reader is watching. Ignored once the
+// final summary has landed, so a late chunk cannot corrupt it.
+function appendCompactionDelta(backendId: string, delta: string) {
+  useSessionStore.setState((s) => ({
+    sessions: s.sessions.map((session) =>
+      session.backendId === backendId && session.compacting
+        ? { ...session, compaction: (session.compaction ?? '') + delta }
+        : session,
+    ),
+  }));
+}
+
+function applyCompactionDelta(params: Json) {
+  const backendId =
+    typeof params.sessionId === 'string' ? params.sessionId : '';
+  const delta = typeof params.delta === 'string' ? params.delta : '';
+  if (!backendId || !delta) return;
+  appendCompactionDelta(backendId, delta);
+}
+
+// Restores what the session showed before a compaction that failed.
+function restoreCompaction(
+  localId: string,
+  previous: { compaction?: string; after?: number },
+) {
+  useSessionStore.setState((s) => ({
+    sessions: s.sessions.map((session) =>
+      session.id === localId
+        ? {
+            ...session,
+            compaction: previous.compaction,
+            compactionAfter: previous.after,
+          }
+        : session,
+    ),
+  }));
+}
+
+// Applies a compaction a session reported. The turns before it stay on screen:
+// the model stopped reading them, but the reader can still look back. The
+// context reading is cleared — the newest usage report described a history that
+// no longer exists, and the next step reports the reduced one.
+function applyCompactionTo(
+  localId: string,
+  summary: string,
+  afterTurns: number,
+) {
+  useSessionStore.setState((s) => ({
+    sessions: s.sessions.map((session) =>
+      session.id === localId
+        ? {
+            ...session,
+            compaction: summary,
+            compactionAfter: afterTurns,
+            compacting: false,
+            ...(session.usage ? { usage: { ...session.usage, used: 0 } } : {}),
+          }
+        : session,
+    ),
+  }));
+}
+
+function applyCompacted(params: Json) {
+  const backendId =
+    typeof params.sessionId === 'string' ? params.sessionId : '';
+  const summary = typeof params.summary === 'string' ? params.summary : '';
+  if (!backendId || !summary) return;
+  const afterTurns =
+    typeof params.afterTurns === 'number' &&
+    Number.isInteger(params.afterTurns) &&
+    params.afterTurns >= 0
+      ? params.afterTurns
+      : 0;
+  const session = useSessionStore
+    .getState()
+    .sessions.find((candidate) => candidate.backendId === backendId);
+  if (session) applyCompactionTo(session.id, summary, afterTurns);
+}
+
+function setCompacting(localId: string, compacting: boolean) {
+  useSessionStore.setState((s) => ({
+    sessions: s.sessions.map((session) =>
+      session.id === localId ? { ...session, compacting } : session,
+    ),
+  }));
 }
 
 function applyMcpStatus(params: Json) {
@@ -980,6 +1093,15 @@ function startLoad(localId: string, repairing: boolean) {
       // and then replaced, so the copy is never layered on top of it.
       flushPendingReplayUpdates();
       replayTurns(backendId, result.history);
+      // The reply names the summary a compaction left in place of the history
+      // before it; the replayed turns include the ones that came before.
+      if (result.compaction !== null) {
+        applyCompactionTo(
+          localId,
+          result.compaction,
+          result.compactionAfterTurns ?? 0,
+        );
+      }
       if (result.lastSeq !== null) lastSeq.set(backendId, result.lastSeq);
       // The reply says which model, thinking level, and sandbox mode the
       // conversation was left on, so the pickers are right from the moment it
@@ -1226,6 +1348,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         onNotify((method, params) => {
           if (method === SRUD_SESSION_MCP_STATUS) {
             applyMcpStatus(params);
+            return;
+          }
+          if (method === SRUD_SESSION_COMPACTION_DELTA) {
+            applyCompactionDelta(params);
+            return;
+          }
+          if (method === SRUD_SESSION_COMPACTED) {
+            applyCompacted(params);
             return;
           }
           if (method !== 'session/update') return;
@@ -1711,6 +1841,36 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         queueMicrotask(() => flushFollowups(sessionId));
       }
     })();
+  },
+
+  compactSession: () => {
+    const state = get();
+    const session = state.sessions.find((s) => s.id === state.activeId);
+    // A draft has no history, and a session still arriving is not one to
+    // summarize from what is on screen.
+    if (!session?.backendId || state.reopeningCount > 0) return;
+    if (isBusy(session) || session.compacting) return;
+    if (session.turns.length === 0 && session.compaction === undefined) return;
+    const localId = session.id;
+    const backendId = session.backendId;
+    const previous = {
+      compaction: session.compaction,
+      after: session.compactionAfter,
+    };
+    // The card is on screen before the request leaves, empty and marked as
+    // compacting, so the first chunk has somewhere to land.
+    beginCompaction(localId);
+    void requestCompact(backendId)
+      .then(({ summary, afterTurns }) => {
+        // The notification usually lands first; applying the reply too keeps a
+        // dropped notification from leaving the transcript behind.
+        if (summary) applyCompactionTo(localId, summary, afterTurns);
+      })
+      .catch(() => {
+        restoreCompaction(localId, previous);
+        toast.error(t('usage.compactFailed'));
+      })
+      .finally(() => setCompacting(localId, false));
   },
 
   refreshOptions: () => {

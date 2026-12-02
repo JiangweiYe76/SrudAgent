@@ -47,6 +47,7 @@ function App() {
   const removeFollowup = useSessionStore((s) => s.removeFollowup);
   const stopTurn = useSessionStore((s) => s.stopTurn);
   const regenerateTurn = useSessionStore((s) => s.regenerateTurn);
+  const compactSession = useSessionStore((s) => s.compactSession);
   const setModel = useSessionStore((s) => s.setModel);
   const refreshOptions = useSessionStore((s) => s.refreshOptions);
   const setThinking = useSessionStore((s) => s.setThinking);
@@ -60,6 +61,24 @@ function App() {
   const draft = useSessionStore((s) => draftFor(s, activeId));
   const attachments = useSessionStore((s) => attachmentsFor(s, activeId));
   const reopening = useSessionStore(isReopening);
+  // The compaction marker and where it sits. Built once per meaningful change,
+  // so the transcript's memo is not defeated by a fresh object on every render.
+  const compaction = useMemo(
+    () =>
+      active?.compaction !== undefined
+        ? {
+            summary: active.compaction,
+            afterTurns: active.compactionAfter ?? active.turns.length,
+            streaming: active.compacting ?? false,
+          }
+        : undefined,
+    [
+      active?.compaction,
+      active?.compactionAfter,
+      active?.compacting,
+      active?.turns.length,
+    ],
+  );
   const providers = useProviderStore((s) => s.providers);
   const defaultModel = useProviderStore((s) => s.defaultModel);
   const bindings = useShortcutStore((s) => s.bindings);
@@ -317,6 +336,7 @@ function App() {
         <MessageList
           ref={messageList}
           turns={active?.turns ?? []}
+          compaction={compaction}
           reopening={reopening}
           bottomInset={composerHeight + 38}
           onRegenerate={regenerateTurn}
@@ -339,6 +359,8 @@ function App() {
           busy={isBusy(active) || reopening}
           onStop={stopTurn}
           usage={usage}
+          onCompact={compactSession}
+          compacting={active?.compacting}
           sandboxMode={sandboxMode}
           onSandboxModeSelect={chooseSandboxMode}
           mcpStatus={active?.mcpStatus}

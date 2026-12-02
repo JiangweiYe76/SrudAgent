@@ -97,6 +97,10 @@ const en = {
   'context.skillRemoved': 'Skill removed',
   'context.serverAdded': 'Server added',
   'context.serverRemoved': 'Server removed',
+  'compaction.title': 'Context summary',
+  'compaction.streaming': 'Summarizing context…',
+  'compaction.hint':
+    'Messages before this point are kept for reference; the model no longer receives them.',
 
   'turn.awaitingReply': 'Waiting for a reply',
   'turn.ended': 'turn {reason}',
@@ -371,6 +375,9 @@ const en = {
   'usage.avgFirstToken': 'Avg first token',
   'usage.throughput': 'Throughput',
   'usage.note': 'Totals accumulate over every step this session reported.',
+  'usage.compact': 'Compact context',
+  'usage.compacting': 'Compacting…',
+  'usage.compactFailed': 'Could not compact the context.',
 
   'mock.reply':
     '(mock) Got it. Real replies will appear here once the backend is wired up.',

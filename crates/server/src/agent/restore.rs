@@ -124,6 +124,8 @@ impl Agent {
             turns: Some(turns),
             history: (!history.is_empty()).then_some(history),
             last_seq,
+            compaction: loaded.compaction.clone(),
+            compaction_after_turns: loaded.compaction_after_turns,
             ..Default::default()
         };
         Ok(response.meta(srud.to_meta()))

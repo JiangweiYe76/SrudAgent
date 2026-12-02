@@ -62,6 +62,24 @@ pub const SRUD_SESSION_SET_TITLE: &str = "_srud/unstable/session/set_title";
 /// method to ask again. A client that changed the provider catalog uses this to
 /// refresh the session on screen without replaying it.
 pub const SRUD_SESSION_CONFIG_OPTIONS: &str = "_srud/unstable/session/config_options";
+
+/// Client -> agent: replace the session's history with a summary of it.
+///
+/// ACP defines no stable compaction method, so this is SrudAgent's own. It
+/// answers with the summary that now stands in for the history.
+pub const SRUD_SESSION_COMPACT: &str = "_srud/unstable/session/compact";
+
+/// Agent -> client: one chunk of a compaction summary as it is written.
+///
+/// Sent while the summary request runs, before
+/// [`SRUD_SESSION_COMPACTED`](SRUD_SESSION_COMPACTED) carries the whole text.
+pub const SRUD_SESSION_COMPACTION_DELTA: &str = "_srud/unstable/session/compaction_delta";
+
+/// Agent -> client: the session's history was replaced by a summary.
+///
+/// Sent after the log has the compaction record, so a client that sees it is
+/// looking at something the session will be rebuilt from.
+pub const SRUD_SESSION_COMPACTED: &str = "_srud/unstable/session/compacted";
 /// Agent -> client: how far a session's MCP servers have got.
 ///
 /// A session answers before its servers do, so this is how a client learns

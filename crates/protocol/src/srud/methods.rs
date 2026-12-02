@@ -175,6 +175,65 @@ pub struct SessionConfigOptionsResponse {
     pub meta: Option<Meta>,
 }
 
+/// Client -> agent: `_srud/unstable/session/compact`.
+///
+/// Replaces the session's history with a summary of it. The summary is written
+/// to the log before the history changes, so a session rebuilt afterwards
+/// starts from it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactSessionRequest {
+    /// The session to compact.
+    pub session_id: SessionId,
+    /// The `_meta` property reserved by ACP for extensibility.
+    #[serde(default, rename = "_meta", skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Meta>,
+}
+
+/// Response to [`CompactSessionRequest`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompactSessionResponse {
+    /// The summary that now stands in for the history.
+    pub summary: String,
+    /// How many turns the session had before the compaction.
+    ///
+    /// A client places the summary after them: they stay readable, and the
+    /// model only receives the summary and what follows.
+    pub after_turns: u32,
+    /// The `_meta` property reserved by ACP for extensibility.
+    #[serde(default, rename = "_meta", skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Meta>,
+}
+
+/// Agent -> client: `_srud/unstable/session/compaction_delta`.
+///
+/// One chunk of the summary while the model is still writing it, so a client
+/// can show the text instead of waiting for the whole answer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCompactionDelta {
+    /// The session being compacted.
+    pub session_id: SessionId,
+    /// The chunk itself.
+    pub delta: String,
+}
+
+/// Agent -> client: `_srud/unstable/session/compacted`.
+///
+/// Sent once the compaction is durable. A client showing the session places
+/// the summary after the turns it names.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionCompacted {
+    /// The session whose history was compacted.
+    pub session_id: SessionId,
+    /// The summary that now stands in for it.
+    pub summary: String,
+    /// How many turns the session had before the compaction.
+    pub after_turns: u32,
+}
+
 /// Client -> agent: `_srud/unstable/session/rollout/read`.
 ///
 /// Reads raw rollout entries for a session. `session/load` replays history as
@@ -899,6 +958,48 @@ mod tests {
         assert_eq!(
             value["conflicts"][0]["winnerPath"],
             "/workspace/pdf-tools/SKILL.md"
+        );
+    }
+
+    #[test]
+    fn a_compact_request_names_its_session() {
+        let request: CompactSessionRequest =
+            serde_json::from_value(json!({ "sessionId": "sess_01" })).unwrap();
+        assert_eq!(request.session_id, SessionId::new("sess_01"));
+
+        let value = serde_json::to_value(CompactSessionResponse {
+            summary: "## Goal\nfix".into(),
+            after_turns: 1,
+            meta: None,
+        })
+        .unwrap();
+        assert_eq!(value, json!({ "summary": "## Goal\nfix", "afterTurns": 1 }));
+    }
+
+    #[test]
+    fn a_compaction_delta_carries_one_chunk() {
+        let value = serde_json::to_value(SessionCompactionDelta {
+            session_id: SessionId::new("sess_01"),
+            delta: "## Goal\n".into(),
+        })
+        .unwrap();
+        assert_eq!(
+            value,
+            json!({ "sessionId": "sess_01", "delta": "## Goal\n" })
+        );
+    }
+
+    #[test]
+    fn a_compacted_notification_carries_the_summary() {
+        let value = serde_json::to_value(SessionCompacted {
+            session_id: SessionId::new("sess_01"),
+            summary: "done".into(),
+            after_turns: 2,
+        })
+        .unwrap();
+        assert_eq!(
+            value,
+            json!({ "sessionId": "sess_01", "summary": "done", "afterTurns": 2 })
         );
     }
 

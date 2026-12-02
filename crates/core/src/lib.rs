@@ -15,9 +15,11 @@
 //! - [`session_event`] — the durable record: what a session's log holds.
 //! - [`session_store`] — writing and reading that log.
 //! - [`session_log`] — the seam between the turn loop and a log.
+//! - [`compact`] — replacing a session's history with a summary of it.
 //! - [`turn`] — the turn loop that ties everything together.
 
 pub mod client;
+pub mod compact;
 pub mod context;
 pub mod prompt;
 pub mod session;

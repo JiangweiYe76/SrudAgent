@@ -119,6 +119,20 @@ pub struct SrudMeta {
     /// client can tell the copy it just applied from one still to come.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seq: Option<u64>,
+    /// The summary the session's history was compacted into, on a
+    /// `session/load` response.
+    ///
+    /// The records before the compaction are still replayed, so the summary
+    /// belongs after the turns this count names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction: Option<String>,
+    /// How many replayed turns sit before the compaction.
+    ///
+    /// Sent with [`compaction`](Self::compaction): a client places the summary
+    /// after these turns, because what comes after them is what the model still
+    /// receives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction_after_turns: Option<u32>,
 }
 
 /// A session's tool policy, as a client sends it.
