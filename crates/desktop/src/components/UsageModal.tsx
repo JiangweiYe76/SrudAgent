@@ -1,16 +1,32 @@
+import { Loader2 } from 'lucide-react';
 import { t } from '@/lib/i18n';
 import type { UsageState } from '@/lib/types';
+import { Button } from '@/components/ui/button';
 import { Modal, ModalContent } from '@/components/ui/modal';
 
 interface UsageModalProps {
   usage: UsageState;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  // True while a turn runs: a compaction is refused beside one.
+  busy?: boolean;
+  // True while the agent is summarizing this session's history.
+  compacting?: boolean;
+  // Replaces the history with a summary of it, so later turns run in a smaller
+  // context. Absent when the session offers no such action.
+  onCompact?: () => void;
 }
 
 // The full picture behind the ring: how much of the window is in use, how
 // much of the input the cache served, and every accumulated count.
-export function UsageModal({ usage, open, onOpenChange }: UsageModalProps) {
+export function UsageModal({
+  usage,
+  open,
+  onOpenChange,
+  busy = false,
+  compacting = false,
+  onCompact,
+}: UsageModalProps) {
   const contextPct =
     usage.size > 0 ? Math.round((usage.used / usage.size) * 100) : 0;
   const cachePct =
@@ -75,6 +91,19 @@ export function UsageModal({ usage, open, onOpenChange }: UsageModalProps) {
           <p className="m-0 mt-3 text-[11px] text-muted-foreground">
             {t('usage.note')}
           </p>
+          {onCompact && (
+            <Button
+              variant="outline"
+              className="mt-3 self-start"
+              disabled={busy || compacting}
+              onClick={onCompact}
+            >
+              {compacting && (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+              )}
+              {t(compacting ? 'usage.compacting' : 'usage.compact')}
+            </Button>
+          )}
         </div>
       </ModalContent>
     </Modal>

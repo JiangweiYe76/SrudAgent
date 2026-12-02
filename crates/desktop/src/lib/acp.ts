@@ -87,6 +87,14 @@ export const SESSION_NOT_FOUND = -32001;
 // `session/update`: it carries no transcript item and is never numbered.
 export const SRUD_SESSION_MCP_STATUS = '_srud/unstable/session/mcp_status';
 
+// The agent's notification for a compaction. Like the MCP status it is a
+// session-level statement rather than a transcript item.
+export const SRUD_SESSION_COMPACTED = '_srud/unstable/session/compacted';
+
+// One chunk of a compaction summary, while the model is still writing it.
+export const SRUD_SESSION_COMPACTION_DELTA =
+  '_srud/unstable/session/compaction_delta';
+
 // Registers the callback for agent notifications.
 export function onNotify(cb: NotifyHandler): void {
   handler = cb;
@@ -242,6 +250,24 @@ export async function regenerateTurn(
   return String(result.stopReason ?? 'end_turn');
 }
 
+// Replaces the session's history with a summary of it, so later turns run in a
+// smaller context. The agent asks its own model for the summary, records it,
+// then answers with the text that now stands in for the history and how many
+// turns came before it. The same pair arrives on a
+// `_srud/unstable/session/compacted` notification, which is what keeps another
+// window — or a lost reply — in step.
+export async function compactSession(
+  sessionId: string,
+): Promise<{ summary: string; afterTurns: number }> {
+  const result = await rpcRequest('_srud/unstable/session/compact', {
+    sessionId,
+  });
+  return {
+    summary: String(result.summary ?? ''),
+    afterTurns: typeof result.afterTurns === 'number' ? result.afterTurns : 0,
+  };
+}
+
 // Hands a client the session's whole conversation as `session/update`
 // notifications, arriving before the response. Each update names the turn it
 // belongs to; how each turn ended, and the whole conversation itself when the
@@ -272,6 +298,11 @@ export interface LoadedSession extends SessionOptions {
   // The sequence number of the last replayed update, or null when `history`
   // names none. Anything numbered above it happened after the replay.
   lastSeq: number | null;
+  // The summary the history was compacted into, when a compaction happened.
+  // The turns before it are still replayed.
+  compaction: string | null;
+  // How many replayed turns come before the compaction.
+  compactionAfterTurns: number | null;
 }
 
 function isTurnEndReason(value: unknown): value is TurnEndReason {
@@ -344,7 +375,24 @@ export async function loadSession(
     turns: parseTurnEnds(result._meta),
     history: parseHistory(result._meta),
     lastSeq: parseLastSeq(result._meta),
+    compaction: parseCompaction(result._meta),
+    compactionAfterTurns: parseCompactionAfterTurns(result._meta),
   };
+}
+
+// The summary a compaction left in place of the history, when the reply names
+// one.
+function parseCompaction(meta: unknown): string | null {
+  const value = srudOf(meta)?.compaction;
+  return typeof value === 'string' ? value : null;
+}
+
+// How many replayed turns come before the compaction, when the reply names one.
+function parseCompactionAfterTurns(meta: unknown): number | null {
+  const value = srudOf(meta)?.compactionAfterTurns;
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0
+    ? value
+    : null;
 }
 
 // Renames a session. ACP lets the agent name a session but defines no

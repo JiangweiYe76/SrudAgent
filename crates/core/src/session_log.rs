@@ -125,6 +125,15 @@ impl SessionLog for Volatile {
     }
 }
 
+/// The in-memory log also stands in for the outside-a-turn writer, so a caller
+/// compacting a session can be tested without a file.
+#[async_trait]
+impl crate::session_store::SessionWriter for Volatile {
+    async fn record(&self, entry: &SessionEvent) -> Result<(), RecordError> {
+        SessionLog::record(self, entry).await
+    }
+}
+
 /// What a record is, for an error message.
 ///
 /// Named rather than printed: the failure that matters here is a record the log
@@ -152,6 +161,7 @@ pub fn describe(entry: &SessionEvent) -> String {
         SessionEvent::TurnDiscarded { turn_id } => {
             format!("the discarding of turn {turn_id}")
         }
+        SessionEvent::Compaction { .. } => "the compaction summary".into(),
         SessionEvent::Item { turn_id, item, .. } => {
             let kind = match item {
                 ResponseItem::Message { .. } => "message",

@@ -324,6 +324,20 @@ pub enum SessionEvent {
         /// Which turn.
         turn_id: TurnId,
     },
+
+    /// The conversation was compacted into a summary.
+    ///
+    /// Everything recorded before this point stops being history: the model is
+    /// sent the summary instead, followed by whatever the session records next.
+    /// The records themselves stay in the log, which holds what happened rather
+    /// than only what is still sent.
+    ///
+    /// Session scope rather than turn scope: compaction happens between turns,
+    /// and the summary is not something either turn said.
+    Compaction {
+        /// The summary that stands in for the history before this record.
+        summary: String,
+    },
 }
 
 /// One line of the log: an event, and when it was written.
@@ -447,11 +461,19 @@ impl SessionEvent {
         Self::TurnDiscarded { turn_id }
     }
 
+    /// Builds the record that replaces the history with a summary of it.
+    #[must_use]
+    pub fn compaction(summary: impl Into<String>) -> Self {
+        Self::Compaction {
+            summary: summary.into(),
+        }
+    }
+
     /// The turn this record belongs to, if it belongs to one.
     ///
     /// The session's own record, the system instruction, the title, the model,
-    /// the thinking level, and the sandbox level do not: all six are written at
-    /// session scope, outside any turn.
+    /// the thinking level, the sandbox level, and the compaction summary do not:
+    /// all seven are written at session scope, outside any turn.
     #[must_use]
     pub fn turn_id(&self) -> Option<TurnId> {
         match self {
@@ -460,7 +482,8 @@ impl SessionEvent {
             | Self::Title { .. }
             | Self::Model { .. }
             | Self::Thinking { .. }
-            | Self::Sandbox { .. } => None,
+            | Self::Sandbox { .. }
+            | Self::Compaction { .. } => None,
             Self::TurnStarted { turn_id }
             | Self::StepStarted { turn_id, .. }
             | Self::StepEnded { turn_id, .. }

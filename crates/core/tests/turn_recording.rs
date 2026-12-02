@@ -149,6 +149,7 @@ fn describe(entry: &SessionEvent) -> String {
         SessionEvent::StepEnded { .. } => "step_ended".into(),
         SessionEvent::TurnEnded { .. } => "turn_ended".into(),
         SessionEvent::TurnDiscarded { .. } => "turn_discarded".into(),
+        SessionEvent::Compaction { .. } => "compaction".into(),
         SessionEvent::UsageRecorded { .. } => "usage".into(),
         SessionEvent::Item { item, .. } => match item {
             ResponseItem::Message {

@@ -76,6 +76,7 @@ use crate::events::{EventHub, TurnSink};
 use crate::mcp_config::McpStore;
 use crate::providers::{ModelFactory, ProviderStore};
 use crate::sessions::SessionManager;
+mod compact;
 mod mcp;
 mod mcp_admin;
 mod methods;

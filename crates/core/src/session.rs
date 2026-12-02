@@ -140,6 +140,15 @@ impl SessionState {
         self.history.truncate(mark);
     }
 
+    /// Replaces the whole history with `items`.
+    ///
+    /// Crate-private: compaction summarizes the history and stands a summary in
+    /// its place, which is the one operation that rewrites history rather than
+    /// appending to it.
+    pub(crate) fn replace_history(&mut self, items: Vec<ResponseItem>) {
+        self.history = items;
+    }
+
     /// The last thing the user said, and where in the history it ends.
     ///
     /// Read when a session is rebuilt in a process that did not run its last
@@ -320,6 +329,15 @@ impl Session {
     /// slot, so a busy session never burns a number.
     pub(crate) fn allocate_turn(&self) -> TurnId {
         TurnId(self.next_turn.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// How many turns the session has started, discarded ones included.
+    ///
+    /// Compaction happens between turns, so this is also where a compaction
+    /// marker sits in the conversation: every turn started so far is before it.
+    #[must_use]
+    pub fn turns_started(&self) -> u32 {
+        self.next_turn.load(Ordering::Relaxed).saturating_sub(1)
     }
 
     /// Returns this session's sandbox level.
@@ -515,6 +533,16 @@ impl Session {
         }
         state.truncate(mark);
         true
+    }
+
+    /// Forgets the last turn's input, so it can no longer be answered again.
+    ///
+    /// Compaction replaces the message a turn answered, so the mark it cut at and
+    /// the input beside it no longer describe anything in history. A regenerate
+    /// afterwards would otherwise reopen a point that is gone.
+    pub(crate) fn forget_last_prompt(&self) {
+        *self.opening.lock().expect("opening lock poisoned") = None;
+        *self.last_input.lock().expect("input lock poisoned") = None;
     }
 }
 

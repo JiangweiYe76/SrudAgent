@@ -79,7 +79,19 @@ const historyReply = (
   history: Array<Record<string, unknown>>,
   lastSeq: number,
   turns: Array<{ turnId: string; endReason: string }> = [],
-) => ({ _meta: { srud: { history, lastSeq, turns } } });
+  compaction?: string,
+  compactionAfterTurns?: number,
+) => ({
+  _meta: {
+    srud: {
+      history,
+      lastSeq,
+      turns,
+      ...(compaction === undefined ? {} : { compaction }),
+      ...(compactionAfterTurns === undefined ? {} : { compactionAfterTurns }),
+    },
+  },
+});
 
 // Boots a fresh store with a scripted backend: handshake succeeds, `session/new`
 // hands out S1, S2, ... and `session/prompt` resolves only when the returned
@@ -98,6 +110,11 @@ async function boot(
     steerFails?: boolean;
     // Makes `session/regenerate` refuse, for the same reason.
     regenerateFails?: boolean;
+    // Makes the compaction request refuse.
+    compactFails?: boolean;
+    // Holds the compaction reply open, so a test can watch what is on screen
+    // while the summary is still being written.
+    holdCompact?: boolean;
     // Refuses the selectors a header offers, as an agent that will not take the
     // choice does.
     settingFails?: boolean;
@@ -120,6 +137,7 @@ async function boot(
   // A regenerate answers only when its deferred settles, like a prompt: the
   // call returns the stop reason of the turn it ran.
   const regenerate = deferred<{ stopReason: string; _meta?: unknown }>();
+  const compact = deferred<{ summary: string; afterTurns: number }>();
   // What the `session/load` reply carries beyond the model: how each replayed
   // turn ended. Resolved last: it is the last thing the client hears about the
   // conversation.
@@ -226,6 +244,15 @@ async function boot(
         case '_srud/unstable/session/regenerate':
           if (options.regenerateFails) throw new Error('regenerate refused');
           return regenerate.promise.then((r) => reply(payload.id, r));
+        case '_srud/unstable/session/compact':
+          if (options.compactFails) throw new Error('compact refused');
+          if (options.holdCompact) {
+            return compact.promise.then((r) => reply(payload.id, r));
+          }
+          return reply(payload.id, {
+            summary: '## Goal\nfix',
+            afterTurns: 1,
+          });
         case 'session/delete':
           if (options.failDelete) throw new Error('delete refused');
           if (options.holdDelete)
@@ -284,6 +311,43 @@ async function boot(
     const s = useSessionStore.getState();
     return s.sessions.find((x) => x.id === s.activeId) as Session;
   };
+  // A compaction the agent reports, as its own notification rather than an
+  // update.
+  const fireCompacted = (
+    summary: string,
+    afterTurns: number,
+    sessionId?: string,
+  ) => {
+    const id =
+      sessionId ??
+      useSessionStore
+        .getState()
+        .sessions.find((x) => x.id === useSessionStore.getState().activeId)
+        ?.backendId;
+    mocks.notifyCb?.({
+      payload: {
+        jsonrpc: '2.0',
+        method: '_srud/unstable/session/compacted',
+        params: { sessionId: id ?? 'S-unknown', summary, afterTurns },
+      },
+    });
+  };
+  // One chunk of a compaction summary, as the agent reports it.
+  const fireCompactionDelta = (delta: string, sessionId?: string) => {
+    const id =
+      sessionId ??
+      useSessionStore
+        .getState()
+        .sessions.find((x) => x.id === useSessionStore.getState().activeId)
+        ?.backendId;
+    mocks.notifyCb?.({
+      payload: {
+        jsonrpc: '2.0',
+        method: '_srud/unstable/session/compaction_delta',
+        params: { sessionId: id ?? 'S-unknown', delta },
+      },
+    });
+  };
   const waitForBackend = async () => {
     await vi.waitFor(() => {
       expect(active().backendId).not.toBeNull();
@@ -294,10 +358,13 @@ async function boot(
     useProviderStore,
     prompt,
     regenerate,
+    compact,
     load,
     deleteGate: del,
     fire,
     fireStatus,
+    fireCompacted,
+    fireCompactionDelta,
     active,
     calls,
     requested,
@@ -397,6 +464,145 @@ describe('sessionStore live path', () => {
       state: 'ready',
       servers: [{ name: 'context7', state: 'ready' }],
     });
+  });
+
+  const LISTED_COMPACT = {
+    sessionId: 'S1',
+    cwd: '/tmp',
+    title: 'Listed',
+  };
+
+  it('a compaction keeps the turns on screen and marks where it happened', async () => {
+    const { fire, fireCompacted, active, load } = await boot({
+      listed: [LISTED_COMPACT],
+    });
+
+    fire(
+      {
+        sessionUpdate: 'user_message_chunk',
+        content: { type: 'text', text: 'q' },
+      },
+      { turnId: 'T1' },
+    );
+    load.resolve(turnsReply([{ turnId: 'T1', endReason: 'completed' }]));
+    await vi.waitFor(() => {
+      expect(active().turns).toHaveLength(1);
+    });
+    fire({ sessionUpdate: 'usage_update', used: 9000, size: 128_000 });
+    expect(active().usage?.used).toBe(9000);
+
+    fireCompacted('## Goal\nfix', 1);
+
+    expect(active().turns).toHaveLength(1);
+    expect(active().compaction).toBe('## Goal\nfix');
+    expect(active().compactionAfter).toBe(1);
+    expect(active().usage?.used).toBe(0);
+  });
+
+  it('a load reports the summary the history was compacted into', async () => {
+    const { active, load } = await boot({ listed: [LISTED_COMPACT] });
+
+    load.resolve(historyReply([], 0, [], '## Goal\nfix', 1));
+
+    await vi.waitFor(() => {
+      expect(active().compaction).toBe('## Goal\nfix');
+    });
+    expect(active().compactionAfter).toBe(1);
+  });
+
+  it('compacting asks the agent and shows the summary it answers', async () => {
+    const { useSessionStore, fire, active, load, calls } = await boot({
+      listed: [LISTED_COMPACT],
+    });
+    fire(
+      {
+        sessionUpdate: 'user_message_chunk',
+        content: { type: 'text', text: 'q' },
+      },
+      { turnId: 'T1' },
+    );
+    load.resolve(turnsReply([{ turnId: 'T1', endReason: 'completed' }]));
+    await vi.waitFor(() => {
+      expect(active().turns[0]?.endReason).toBe('completed');
+    });
+
+    useSessionStore.getState().compactSession();
+
+    await vi.waitFor(() => {
+      expect(active().compaction).toBe('## Goal\nfix');
+    });
+    expect(calls).toContain('_srud/unstable/session/compact');
+    expect(active().turns).toHaveLength(1);
+    expect(active().compactionAfter).toBe(1);
+    expect(active().compacting).toBe(false);
+  });
+
+  it('a compaction shows at once and streams its summary', async () => {
+    const {
+      useSessionStore,
+      fire,
+      fireCompactionDelta,
+      fireCompacted,
+      active,
+      load,
+      compact,
+    } = await boot({ listed: [LISTED_COMPACT], holdCompact: true });
+    fire(
+      {
+        sessionUpdate: 'user_message_chunk',
+        content: { type: 'text', text: 'q' },
+      },
+      { turnId: 'T1' },
+    );
+    load.resolve(turnsReply([{ turnId: 'T1', endReason: 'completed' }]));
+    await vi.waitFor(() => {
+      expect(active().turns[0]?.endReason).toBe('completed');
+    });
+
+    useSessionStore.getState().compactSession();
+
+    expect(active().compacting).toBe(true);
+    expect(active().compaction).toBe('');
+    expect(active().compactionAfter).toBe(1);
+
+    fireCompactionDelta('## Goal\n');
+    expect(active().compaction).toBe('## Goal\n');
+
+    fireCompacted('## Goal\nfix', 1);
+    expect(active().compacting).toBe(false);
+    expect(active().compaction).toBe('## Goal\nfix');
+
+    // A chunk that straggles past the final summary cannot corrupt it.
+    fireCompactionDelta('late');
+    expect(active().compaction).toBe('## Goal\nfix');
+
+    compact.resolve({ summary: '## Goal\nfix', afterTurns: 1 });
+  });
+
+  it('a refused compaction is reported and keeps the turns', async () => {
+    const { useSessionStore, fire, active, load } = await boot({
+      listed: [LISTED_COMPACT],
+      compactFails: true,
+    });
+    fire(
+      {
+        sessionUpdate: 'user_message_chunk',
+        content: { type: 'text', text: 'q' },
+      },
+      { turnId: 'T1' },
+    );
+    load.resolve(turnsReply([{ turnId: 'T1', endReason: 'completed' }]));
+    await vi.waitFor(() => {
+      expect(active().turns[0]?.endReason).toBe('completed');
+    });
+
+    useSessionStore.getState().compactSession();
+
+    await vi.waitFor(() => {
+      expect(mocks.toast.error).toHaveBeenCalled();
+    });
+    expect(active().compaction).toBeUndefined();
+    expect(active().turns).toHaveLength(1);
   });
 
   it('clicking new chat on an empty chat opens nothing new', async () => {

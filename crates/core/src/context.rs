@@ -11,6 +11,10 @@
 //! or server came or went, the model was switched, or the date has moved on.
 //! There is no block for a turn where nothing changed.
 //!
+//! `<compaction-summary>` stands in for the history a compaction replaced. It is
+//! written as a user message because that is what the model sees, and it is a
+//! block rather than conversation so nothing reads it as something the user said.
+//!
 //! The time is the user's local time: that is the clock the user's own words —
 //! "today", "this afternoon", deadlines — are measured on.
 
@@ -33,6 +37,12 @@ pub const UPDATE_OPEN_TAG: &str = "<env-context-update>";
 
 /// The tag closing a change block.
 pub const UPDATE_CLOSE_TAG: &str = "</env-context-update>";
+
+/// The tag opening a compaction summary.
+pub const SUMMARY_OPEN_TAG: &str = "<compaction-summary>";
+
+/// The tag closing the same block.
+pub const SUMMARY_CLOSE_TAG: &str = "</compaction-summary>";
 
 /// The date format: local date and wall-clock time to the minute.
 const DATE_FORMAT: &str = "%Y-%m-%d %H:%M";
@@ -117,13 +127,33 @@ pub fn update_item(changes: &[ContextChange]) -> ResponseItem {
     ResponseItem::user(render_update(changes))
 }
 
+/// Renders a compaction summary as the block that stands in for old history.
+///
+/// The body is the model's own words, kept verbatim: it is Markdown written to be
+/// read again, not a value to escape.
+#[must_use]
+pub fn render_summary(summary: &str) -> String {
+    format!(
+        "{SUMMARY_OPEN_TAG}\n{}\n{SUMMARY_CLOSE_TAG}",
+        summary.trim()
+    )
+}
+
+/// Builds the history item that carries a compaction summary.
+#[must_use]
+pub fn summary_item(summary: &str) -> ResponseItem {
+    ResponseItem::user(render_summary(summary))
+}
+
 /// Whether an item is a context block rather than something the user said.
 #[must_use]
 pub fn is_item(item: &ResponseItem) -> bool {
     matches!(
         item,
         ResponseItem::Message { role: Role::User, content }
-            if content.starts_with(OPEN_TAG) || content.starts_with(UPDATE_OPEN_TAG)
+            if content.starts_with(OPEN_TAG)
+                || content.starts_with(UPDATE_OPEN_TAG)
+                || content.starts_with(SUMMARY_OPEN_TAG)
     )
 }
 

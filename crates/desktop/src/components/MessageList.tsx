@@ -1,4 +1,5 @@
 import {
+  Fragment,
   memo,
   useCallback,
   useEffect,
@@ -33,6 +34,10 @@ import {
 
 interface MessageListProps {
   turns: Turn[];
+  // The summary a compaction left in place of the history before it, how many
+  // turns come before it, and whether it is still being written. Those turns
+  // stay visible; the summary marks where the model stopped reading them.
+  compaction?: { summary: string; afterTurns: number; streaming: boolean };
   // True while a session's log is being replayed into the store, which is what
   // tells an empty conversation apart from one that has not arrived yet.
   reopening: boolean;
@@ -337,6 +342,60 @@ function ContextBlockCard({
   );
 }
 
+// The summary a compaction left in place of the history before it. Folded by
+// default: it can be long, and the conversation after it is what the reader is
+// usually looking for.
+function CompactionCard({
+  summary,
+  streaming,
+  onUserToggle,
+}: {
+  summary: string;
+  streaming: boolean;
+  onUserToggle: () => void;
+}) {
+  const [open, setOpen] = useState(streaming);
+
+  // A summary that starts after the card is mounted has to be visible while it
+  // arrives; the reader asked for it and is waiting on the text.
+  useEffect(() => {
+    if (streaming) setOpen(true);
+  }, [streaming]);
+
+  return (
+    <Collapsible
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        onUserToggle();
+      }}
+    >
+      <div className="rounded-lg border border-border bg-muted text-[12.5px]">
+        <CollapsibleTrigger className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left">
+          {streaming ? (
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground" />
+          ) : (
+            <Info className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          )}
+          <span className="text-muted-foreground">
+            {t(streaming ? 'compaction.streaming' : 'compaction.title')}
+          </span>
+          <span className="flex-1" />
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform [[data-state=open]_&]:rotate-180" />
+        </CollapsibleTrigger>
+        <CollapsibleContent>
+          <div className="max-h-[min(28rem,50dvh)] overflow-y-auto overscroll-contain border-t border-border px-3 py-2 text-[13px]">
+            <p className="m-0 mb-2 text-[11px] text-muted-foreground">
+              {t('compaction.hint')}
+            </p>
+            <Markdown>{summary}</Markdown>
+          </div>
+        </CollapsibleContent>
+      </div>
+    </Collapsible>
+  );
+}
+
 interface TurnViewProps {
   turn: Turn;
   // Only the last finished turn can be asked again.
@@ -572,6 +631,7 @@ const STICK_SLOP = 32;
 // `turns` reference means there is nothing new to draw.
 export const MessageList = memo(function MessageList({
   turns,
+  compaction,
   reopening,
   bottomInset = 140,
   onRegenerate,
@@ -618,7 +678,7 @@ export const MessageList = memo(function MessageList({
   // A new turn means the reader just sent something and wants to watch it arrive,
   // so following resumes even if they had scrolled back to read something.
   const turnCount = turns.length;
-  const hasTurns = turnCount > 0;
+  const hasContent = turnCount > 0 || compaction !== undefined;
   const seenTurns = useRef(turnCount);
   useEffect(() => {
     if (turnCount > seenTurns.current) reportFollowing(true);
@@ -681,12 +741,12 @@ export const MessageList = memo(function MessageList({
     const observer = new ResizeObserver(follow);
     observer.observe(content);
     return () => observer.disconnect();
-  }, [follow, hasTurns]);
+  }, [follow, hasContent]);
 
   // An empty pane is two things at once: a conversation nobody has had yet, and
   // one still on its way in. Saying "start a new chat" to a session mid-replay
   // would claim it is empty, which is the opposite of what is happening.
-  if (turns.length === 0) {
+  if (!hasContent) {
     return (
       <div ref={listRef} className="flex flex-1 flex-col overflow-y-auto">
         <div className="m-auto flex items-center gap-2 text-sm text-muted-foreground">
@@ -713,19 +773,34 @@ export const MessageList = memo(function MessageList({
         style={{ paddingBottom: bottomInset }}
       >
         {turns.map((turn, index) => (
-          <TurnView
-            key={turn.id}
-            turn={turn}
-            regenerable={
-              onRegenerate !== undefined &&
-              turn.endReason !== undefined &&
-              index === turns.length - 1
-            }
-            onRegenerate={onRegenerate}
-            onUserToggle={onUserToggle}
-            onPreview={setPreview}
-          />
+          <Fragment key={turn.id}>
+            {compaction && index === compaction.afterTurns && (
+              <CompactionCard
+                summary={compaction.summary}
+                streaming={compaction.streaming}
+                onUserToggle={onUserToggle}
+              />
+            )}
+            <TurnView
+              turn={turn}
+              regenerable={
+                onRegenerate !== undefined &&
+                turn.endReason !== undefined &&
+                index === turns.length - 1
+              }
+              onRegenerate={onRegenerate}
+              onUserToggle={onUserToggle}
+              onPreview={setPreview}
+            />
+          </Fragment>
         ))}
+        {compaction && compaction.afterTurns >= turns.length && (
+          <CompactionCard
+            summary={compaction.summary}
+            streaming={compaction.streaming}
+            onUserToggle={onUserToggle}
+          />
+        )}
       </div>
       <Modal
         open={preview !== null}

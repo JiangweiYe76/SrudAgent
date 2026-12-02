@@ -58,6 +58,12 @@ interface ChatInputProps {
   // Token usage of the session on screen. Absent until a step reports any —
   // a model with no configured window shows nothing here.
   usage?: UsageState;
+  // Replaces the session's history with a summary of it. The control for it
+  // lives in the usage panel, which is where the reader sees the context
+  // pressure that motivates it.
+  onCompact?: () => void;
+  // True while the agent is summarizing the session's history.
+  compacting?: boolean;
   // The sandbox mode the session runs in, shown under the composer.
   sandboxMode?: SandboxModeOptions | null;
   // Asks for another mode. The owner decides whether to apply it.
@@ -94,6 +100,8 @@ export const ChatInput = memo(function ChatInput({
   busy,
   onStop,
   usage,
+  onCompact,
+  compacting = false,
   sandboxMode,
   onSandboxModeSelect,
   mcpStatus,
@@ -477,6 +485,9 @@ export const ChatInput = memo(function ChatInput({
           usage={usage}
           open={usageOpen}
           onOpenChange={setUsageOpen}
+          busy={busy}
+          compacting={compacting}
+          onCompact={onCompact}
         />
       )}
       <Modal
