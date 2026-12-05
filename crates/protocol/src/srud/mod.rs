@@ -9,6 +9,12 @@ pub mod meta;
 pub mod methods;
 pub mod turn_end;
 
+/// Agent -> client: `_srud/unstable/job/updated`.
+///
+/// Announces a background job starting, settling, or leaving the session's job
+/// set. Carries no conversation item, so it is not a `session/update`.
+pub const JOB_UPDATED: &str = "_srud/unstable/job/updated";
+
 use serde::{Deserialize, Serialize};
 
 use crate::acp::SessionUpdate;

@@ -38,8 +38,8 @@ pub use srud_sandbox as sandbox;
 pub use srud_sandbox::{BoundedPolicy, SandboxLevel, SandboxPolicy, SandboxUnavailable};
 
 pub use jobs::{
-    InvalidJobId, JobBoard, JobEnd, JobHandle, JobId, JobKind, JobOutput, JobStatus, JobSummary,
-    OutputRead,
+    InvalidJobId, JobBoard, JobEnd, JobEvent, JobHandle, JobId, JobKind, JobOutput, JobStatus,
+    JobSummary, OutputRead,
 };
 pub use session::{ActiveTurnGuard, OpenedTurn, Session, SessionState};
 pub use session_event::{MessageId, SessionEvent};

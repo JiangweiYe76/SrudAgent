@@ -54,7 +54,7 @@
 //! environment-configured host both want. [`Agent::with_providers`] adds the
 //! resolvable path on top.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -77,6 +77,7 @@ use crate::mcp_config::McpStore;
 use crate::providers::{ModelFactory, ProviderStore};
 use crate::sessions::SessionManager;
 mod compact;
+mod jobs;
 mod mcp;
 mod mcp_admin;
 mod methods;
@@ -146,6 +147,8 @@ pub struct Agent {
     sessions: Arc<SessionManager>,
     hub: EventHub,
     active_sinks: Mutex<HashMap<SessionId, TurnSink>>,
+    /// Sessions whose job changes are already being forwarded to clients.
+    watched_jobs: Mutex<HashSet<SessionId>>,
     initialized: AtomicBool,
     /// Set once the host has begun shutting down. New prompts and steers are
     /// refused from that point on, so a drain cannot be extended by new work.
@@ -217,6 +220,7 @@ impl Agent {
             sessions: Arc::new(SessionManager::new()),
             hub: EventHub::new(),
             active_sinks: Mutex::new(HashMap::new()),
+            watched_jobs: Mutex::new(HashSet::new()),
             initialized: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
             prompt_gate: tokio::sync::RwLock::new(()),

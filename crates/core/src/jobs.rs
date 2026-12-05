@@ -14,15 +14,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::Notify;
+use tokio::sync::{broadcast, Notify};
 use tokio_util::sync::CancellationToken;
 
 /// Output kept per job before the oldest bytes are dropped.
 const DEFAULT_RETAINED_BYTES: usize = 256 * 1024;
 
+/// How many job changes a subscriber may fall behind before losing them.
+const EVENT_CHANNEL_CAPACITY: usize = 64;
+
 /// Identifies one job within the board that started it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(transparent)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct JobId(u64);
 
 impl JobId {
@@ -36,6 +38,28 @@ impl JobId {
 impl fmt::Display for JobId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "job-{}", self.0)
+    }
+}
+
+impl Serialize for JobId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_string())
+    }
+}
+
+impl<'de> Deserialize<'de> for JobId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Number(u64),
+            Text(String),
+        }
+
+        match Repr::deserialize(deserializer)? {
+            Repr::Number(number) => Ok(Self(number)),
+            Repr::Text(text) => text.parse().map_err(serde::de::Error::custom),
+        }
     }
 }
 
@@ -189,6 +213,17 @@ pub struct JobSummary {
     pub status: JobStatus,
     /// The terminal reason, once the job ended.
     pub detail: Option<String>,
+}
+
+/// A change a client can render.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobEvent {
+    /// The job was left running after its call returned.
+    Started(JobSummary),
+    /// A background job reached a terminal state.
+    Settled(JobSummary),
+    /// A background job left the board.
+    Removed(JobId),
 }
 
 /// One consuming read from a job's output.
@@ -348,6 +383,8 @@ struct Inner {
     jobs: Mutex<HashMap<JobId, Arc<JobEntry>>>,
     /// Completions of backgrounded jobs that no reader has taken yet.
     notices: Mutex<Vec<JobSummary>>,
+    /// Changes clients can subscribe to. Sending without a receiver is fine.
+    events: broadcast::Sender<JobEvent>,
 }
 
 #[derive(Debug)]
@@ -407,6 +444,7 @@ impl JobBoard {
                 retained_bytes,
                 jobs: Mutex::new(HashMap::new()),
                 notices: Mutex::new(Vec::new()),
+                events: broadcast::channel(EVENT_CHANNEL_CAPACITY).0,
             }),
         }
     }
@@ -451,7 +489,7 @@ impl JobBoard {
         let Some(entry) = self.entry(id) else {
             return false;
         };
-        let notify = {
+        let (notify, backgrounded) = {
             let mut state = entry.state.lock().expect("job state lock poisoned");
             if state.status.is_terminal() {
                 return false;
@@ -462,11 +500,14 @@ impl JobBoard {
             if notify {
                 state.notified = true;
             }
-            notify
+            (notify, state.backgrounded)
         };
         self.inner.running.fetch_sub(1, Ordering::Relaxed);
         if notify {
             self.push_notice(entry.summary(id));
+        }
+        if backgrounded {
+            self.emit(JobEvent::Settled(entry.summary(id)));
         }
         entry.settled.notify_waiters();
         true
@@ -480,20 +521,26 @@ impl JobBoard {
         let Some(entry) = self.entry(id) else {
             return false;
         };
-        let notify = {
+        let (notify, terminal) = {
             let mut state = entry.state.lock().expect("job state lock poisoned");
             if state.backgrounded {
                 return true;
             }
             state.backgrounded = true;
-            let notify = state.status.is_terminal() && !state.notified;
+            let terminal = state.status.is_terminal();
+            let notify = terminal && !state.notified;
             if notify {
                 state.notified = true;
             }
-            notify
+            (notify, terminal)
         };
         if notify {
             self.push_notice(entry.summary(id));
+        }
+        let summary = entry.summary(id);
+        self.emit(JobEvent::Started(summary.clone()));
+        if terminal {
+            self.emit(JobEvent::Settled(summary));
         }
         true
     }
@@ -516,6 +563,10 @@ impl JobBoard {
             .lock()
             .expect("job notices lock poisoned")
             .push(notice);
+    }
+
+    fn emit(&self, event: JobEvent) {
+        let _ = self.inner.events.send(event);
     }
 
     /// Asks a running job to stop.
@@ -551,16 +602,17 @@ impl JobBoard {
             .lock()
             .expect("jobs lock poisoned")
             .remove(&id)?;
-        let running = !entry
-            .state
-            .lock()
-            .expect("job state lock poisoned")
-            .status
-            .is_terminal();
+        let (running, backgrounded) = {
+            let state = entry.state.lock().expect("job state lock poisoned");
+            (!state.status.is_terminal(), state.backgrounded)
+        };
         if running {
             self.inner.running.fetch_sub(1, Ordering::Relaxed);
         }
         entry.settled.notify_waiters();
+        if backgrounded {
+            self.emit(JobEvent::Removed(id));
+        }
         Some(entry.summary(id))
     }
 
@@ -568,6 +620,12 @@ impl JobBoard {
     #[must_use]
     pub fn running(&self) -> usize {
         self.inner.running.load(Ordering::Relaxed)
+    }
+
+    /// Subscribes to changes in this session's background jobs.
+    #[must_use]
+    pub fn subscribe(&self) -> broadcast::Receiver<JobEvent> {
+        self.inner.events.subscribe()
     }
 
     /// Returns one job's projection.
@@ -793,6 +851,24 @@ mod tests {
     }
 
     #[test]
+    fn job_ids_serialize_as_their_display_form() {
+        let id: JobId = "job-3".parse().expect("a displayed id parses");
+        assert_eq!(
+            serde_json::to_value(id).expect("an id serialises"),
+            serde_json::json!("job-3")
+        );
+        assert_eq!(
+            serde_json::from_value::<JobId>(serde_json::json!("job-3"))
+                .expect("a string reads back"),
+            id
+        );
+        assert_eq!(
+            serde_json::from_value::<JobId>(serde_json::json!(3)).expect("a number reads back"),
+            id
+        );
+    }
+
+    #[test]
     fn stderr_is_rendered_as_its_own_section() {
         let board = JobBoard::new();
         let job = board.start(JobKind::Shell, "printf");
@@ -894,5 +970,29 @@ mod tests {
 
         assert_eq!(summary.status, JobStatus::Running);
         board.finish(job.id, JobEnd::killed("test"));
+    }
+
+    #[test]
+    fn background_jobs_announce_start_and_settle() {
+        let board = JobBoard::new();
+        let mut events = board.subscribe();
+        let job = board.start(JobKind::Shell, "sleep 1");
+        assert!(events.try_recv().is_err(), "starting is not announced");
+
+        assert!(board.mark_background(job.id));
+        assert!(matches!(events.try_recv(), Ok(JobEvent::Started(_))));
+
+        assert!(board.finish(job.id, JobEnd::completed()));
+        assert!(matches!(events.try_recv(), Ok(JobEvent::Settled(_))));
+    }
+
+    #[test]
+    fn inline_jobs_announce_nothing() {
+        let board = JobBoard::new();
+        let mut events = board.subscribe();
+        let job = board.start(JobKind::Shell, "echo hi");
+
+        assert!(board.finish(job.id, JobEnd::completed()));
+        assert!(events.try_recv().is_err());
     }
 }

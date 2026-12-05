@@ -51,6 +51,7 @@ impl Agent {
                     format!("could not create the session workspace: {err}"),
                 )
             })?;
+        self.watch_jobs(&session_id);
         // Read back rather than guessed at: the agent may have settled on a
         // workspace of its own instead of the directory the client named, and
         // the servers start where the session works.
@@ -125,6 +126,7 @@ impl Agent {
         // Closing leaves the log where it is: the session is over, not deleted, and
         // is what the next `session/list` reports so a client can load it again.
         self.sessions.forget(&request.session_id);
+        self.unwatch_jobs(&request.session_id);
         Ok(())
     }
 
@@ -145,7 +147,9 @@ impl Agent {
                 "the session has an active turn; cancel it before deleting",
             ));
         }
-        if !self.sessions.remove(&request.session_id).await {
+        let removed = self.sessions.remove(&request.session_id).await;
+        self.unwatch_jobs(&request.session_id);
+        if !removed {
             return Err(session_not_found(&request.session_id));
         }
         Ok(())
