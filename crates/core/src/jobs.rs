@@ -65,6 +65,16 @@ pub enum JobKind {
     Shell,
 }
 
+impl JobKind {
+    /// How the kind is written in model-visible text.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Shell => "shell",
+        }
+    }
+}
+
 /// Where a job is in its lifecycle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -84,6 +94,17 @@ impl JobStatus {
     #[must_use]
     pub fn is_terminal(self) -> bool {
         !matches!(self, Self::Running)
+    }
+
+    /// How the status is written in model-visible text.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Killed => "killed",
+        }
     }
 }
 
@@ -321,6 +342,8 @@ struct Inner {
     next: AtomicU64,
     retained_bytes: usize,
     jobs: Mutex<HashMap<JobId, Arc<JobEntry>>>,
+    /// Completions of backgrounded jobs that no reader has taken yet.
+    notices: Mutex<Vec<JobSummary>>,
 }
 
 #[derive(Debug)]
@@ -336,6 +359,10 @@ struct JobEntry {
 struct JobState {
     status: JobStatus,
     detail: Option<String>,
+    /// Whether the producer was left running after its call returned.
+    backgrounded: bool,
+    /// Whether this completion has already been queued for the model.
+    notified: bool,
 }
 
 impl JobEntry {
@@ -372,6 +399,7 @@ impl JobBoard {
                 next: AtomicU64::new(1),
                 retained_bytes,
                 jobs: Mutex::new(HashMap::new()),
+                notices: Mutex::new(Vec::new()),
             }),
         }
     }
@@ -385,6 +413,8 @@ impl JobBoard {
             state: Mutex::new(JobState {
                 status: JobStatus::Running,
                 detail: None,
+                backgrounded: false,
+                notified: false,
             }),
             output: JobOutput::new(self.inner.retained_bytes),
             cancel: CancellationToken::new(),
@@ -405,19 +435,76 @@ impl JobBoard {
     /// Records the job's terminal state.
     ///
     /// The first report wins: a later one is ignored, so a cancellation racing
-    /// a producer's own completion cannot rewrite the outcome. Returns whether
-    /// this call recorded the state.
+    /// a producer's own completion cannot rewrite the outcome. A job that was
+    /// left running after its call returns queues one completion notice.
+    /// Returns whether this call recorded the state.
     pub fn finish(&self, id: JobId, end: JobEnd) -> bool {
         let Some(entry) = self.entry(id) else {
             return false;
         };
-        let mut state = entry.state.lock().expect("job state lock poisoned");
-        if state.status.is_terminal() {
-            return false;
+        let notify = {
+            let mut state = entry.state.lock().expect("job state lock poisoned");
+            if state.status.is_terminal() {
+                return false;
+            }
+            state.status = end.status;
+            state.detail = end.detail;
+            let notify = state.backgrounded && !state.notified;
+            if notify {
+                state.notified = true;
+            }
+            notify
+        };
+        if notify {
+            self.push_notice(entry.summary(id));
         }
-        state.status = end.status;
-        state.detail = end.detail;
         true
+    }
+
+    /// Marks a running job as left behind by its call.
+    ///
+    /// A job that already finished is reported immediately, so a timeout racing
+    /// the producer's own completion cannot lose the notice.
+    pub fn mark_background(&self, id: JobId) -> bool {
+        let Some(entry) = self.entry(id) else {
+            return false;
+        };
+        let notify = {
+            let mut state = entry.state.lock().expect("job state lock poisoned");
+            if state.backgrounded {
+                return true;
+            }
+            state.backgrounded = true;
+            let notify = state.status.is_terminal() && !state.notified;
+            if notify {
+                state.notified = true;
+            }
+            notify
+        };
+        if notify {
+            self.push_notice(entry.summary(id));
+        }
+        true
+    }
+
+    /// Takes every completion notice waiting for the model.
+    #[must_use]
+    pub fn take_notices(&self) -> Vec<JobSummary> {
+        std::mem::take(
+            &mut *self
+                .inner
+                .notices
+                .lock()
+                .expect("job notices lock poisoned"),
+        )
+    }
+
+    fn push_notice(&self, notice: JobSummary) {
+        self.inner
+            .notices
+            .lock()
+            .expect("job notices lock poisoned")
+            .push(notice);
     }
 
     /// Asks a running job to stop.
@@ -650,5 +737,45 @@ mod tests {
         job.output.append_stderr("err");
 
         assert_eq!(job.output.read().text, "out\n[stderr]\nerr");
+    }
+
+    #[test]
+    fn a_backgrounded_job_reports_its_completion_once() {
+        let board = JobBoard::new();
+        let job = board.start(JobKind::Shell, "sleep 60");
+
+        assert!(board.mark_background(job.id));
+        assert!(board.finish(job.id, JobEnd::completed().with_detail("exit code: 0")));
+
+        let notices = board.take_notices();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].id, job.id);
+        assert_eq!(notices[0].status, JobStatus::Completed);
+        assert_eq!(notices[0].detail.as_deref(), Some("exit code: 0"));
+
+        assert!(board.take_notices().is_empty());
+        assert!(board.mark_background(job.id), "already marked");
+        assert!(board.take_notices().is_empty(), "no second notice");
+    }
+
+    #[test]
+    fn a_job_finished_before_it_was_backgrounded_still_reports() {
+        let board = JobBoard::new();
+        let job = board.start(JobKind::Shell, "echo hi");
+
+        assert!(board.finish(job.id, JobEnd::completed()));
+        assert!(board.take_notices().is_empty());
+        assert!(board.mark_background(job.id));
+
+        assert_eq!(board.take_notices().len(), 1);
+    }
+
+    #[test]
+    fn an_inline_job_reports_nothing() {
+        let board = JobBoard::new();
+        let job = board.start(JobKind::Shell, "echo hi");
+
+        assert!(board.finish(job.id, JobEnd::completed()));
+        assert!(board.take_notices().is_empty());
     }
 }

@@ -312,6 +312,7 @@ impl Tool for ShellTool {
             result = &mut task => self.finish(result, ctx, job),
             _ = tokio::time::sleep(self.timeout) => {
                 if self.promote_on_timeout {
+                    ctx.jobs.mark_background(job.id);
                     let read = job.output.read();
                     let reply = serde_json::json!({
                         "status": "running",

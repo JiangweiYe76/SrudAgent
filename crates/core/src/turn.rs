@@ -804,6 +804,18 @@ async fn drain_steers(journal: &Journal<'_>) -> Result<(), RecordError> {
     Ok(())
 }
 
+/// Records background jobs that finished since the previous request.
+///
+/// The block sits at a step boundary, behind whatever the previous step
+/// produced, so the model reads a completion after the work that started it.
+async fn drain_job_notices(journal: &Journal<'_>) -> Result<(), RecordError> {
+    let notices = journal.session().jobs().take_notices();
+    if notices.is_empty() {
+        return Ok(());
+    }
+    record_context(journal, context::job_result_item(&notices)).await
+}
+
 /// The loop proper, separated so the caller always emits a terminator.
 async fn drive(
     journal: &Journal<'_>,
@@ -823,6 +835,9 @@ async fn drive(
         // whatever the last step produced, so the request built below carries
         // them behind the answer they respond to rather than ahead of it.
         if let Err(err) = drain_steers(journal).await {
+            return TurnFailure::reported(&err);
+        }
+        if let Err(err) = drain_job_notices(journal).await {
             return TurnFailure::reported(&err);
         }
 
