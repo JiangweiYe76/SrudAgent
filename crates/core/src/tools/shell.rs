@@ -15,7 +15,7 @@ use tokio::process::{Child, ChildStderr, ChildStdout, Command};
 use srud_sandbox::{wrap_argv, SandboxPolicy, SandboxUnavailable};
 
 use super::{failure_text, stopped, Tool, ToolContext, ToolError, ToolOutcome};
-use crate::jobs::{JobEnd, JobKind, JobOutput};
+use crate::jobs::{JobBoard, JobEnd, JobId, JobKind, JobOutput};
 
 /// The name the model calls.
 const NAME: &str = "shell";
@@ -165,6 +165,9 @@ const MAX_OUTPUT_BYTES: usize = 32 * 1024;
 /// How long a stopped command is given to exit before the call returns.
 const DEFAULT_KILL_GRACE: Duration = Duration::from_secs(2);
 
+/// The most jobs one session may keep running at once.
+const MAX_RUNNING_JOBS: usize = 10;
+
 /// What the model is told the tool does, for the shell it will run in.
 ///
 /// Derived rather than written out, so the interpreter named here is the one
@@ -182,7 +185,8 @@ fn describe(shell: &Shell) -> String {
          JSON: `stdout`, `stderr`, `exit_code`, and `truncated`. Long output is cut from the \
          front, so the end — where a failure shows — is always there. A command still running \
          after its timeout moves to the background: the reply then carries a `job_id` and the \
-         output so far, and `job_output` / `job_kill` read or stop it.",
+         output so far, and `job_output` / `job_kill` read or stop it. Set `run_in_background` \
+         to true to return as soon as the command starts instead of waiting for it.",
         label = shell.label,
     )
 }
@@ -192,6 +196,9 @@ fn describe(shell: &Shell) -> String {
 struct Args {
     /// The command line, as the shell would read it.
     command: String,
+    /// Whether to return as soon as the command starts.
+    #[serde(default)]
+    run_in_background: bool,
 }
 
 /// Runs shell commands from the session's working directory.
@@ -251,6 +258,10 @@ impl Tool for ShellTool {
                         "The command line to run through {}.",
                         self.shell.label
                     )
+                },
+                "run_in_background": {
+                    "type": "boolean",
+                    "description": "Return as soon as the command starts, keeping it running as a job. Read its output with job_output and stop it with job_kill. No timeout applies."
                 }
             },
             "required": ["command"],
@@ -265,6 +276,13 @@ impl Tool for ShellTool {
     ) -> Result<ToolOutcome, ToolError> {
         let args: Args =
             serde_json::from_value(arguments).map_err(|err| invalid_arguments(err.to_string()))?;
+
+        if args.run_in_background && ctx.jobs.running() >= MAX_RUNNING_JOBS {
+            return Ok(ToolOutcome::failure(failure_text(
+                format!("This session already has {MAX_RUNNING_JOBS} jobs running."),
+                Some("Stop one with job_kill before starting another."),
+            )));
+        }
 
         let mut child = match builder(ctx, &self.shell, &args.command) {
             Ok(mut command) => match command.spawn() {
@@ -290,23 +308,27 @@ impl Tool for ShellTool {
         let stderr = child.stderr.take().expect("stderr was piped");
 
         let job = ctx.jobs.start(JobKind::Shell, args.command.clone());
-        let jobs = ctx.jobs.clone();
-        let output = job.output.clone();
-        let job_id = job.id;
-        let job_cancel = job.cancel.clone();
-        let mut task = tokio::spawn(async move {
-            let collected = tokio::select! {
-                collected = collect(child, stdout, stderr, output) => Some(collected),
-                _ = job_cancel.cancelled() => None,
-            };
-            let end = match &collected {
-                Some((_, _, Ok(status))) => JobEnd::completed().with_detail(exit_detail(*status)),
-                Some((_, _, Err(_))) => JobEnd::failed("the exit status is unavailable"),
-                None => JobEnd::killed("stopped"),
-            };
-            jobs.finish(job_id, end);
-            collected
-        });
+        let mut task = spawn_producer(
+            child,
+            stdout,
+            stderr,
+            ctx.jobs.clone(),
+            job.id,
+            job.cancel.clone(),
+            job.output.clone(),
+        );
+
+        if args.run_in_background {
+            ctx.jobs.mark_background(job.id);
+            let read = job.output.read();
+            let reply = serde_json::json!({
+                "status": "running",
+                "job_id": job.id.to_string(),
+                "output": read.text,
+                "lossy": read.lossy,
+            });
+            return Ok(ToolOutcome::success(reply.to_string()));
+        }
 
         tokio::select! {
             result = &mut task => self.finish(result, ctx, job),
@@ -345,6 +367,31 @@ impl Tool for ShellTool {
 
 /// What a finished command produced.
 type Collected = (Vec<u8>, Vec<u8>, std::io::Result<std::process::ExitStatus>);
+
+/// Runs the command as the job's producer and reports its terminal state.
+fn spawn_producer(
+    child: Child,
+    stdout: ChildStdout,
+    stderr: ChildStderr,
+    jobs: JobBoard,
+    job_id: JobId,
+    cancel: tokio_util::sync::CancellationToken,
+    output: JobOutput,
+) -> tokio::task::JoinHandle<Option<Collected>> {
+    tokio::spawn(async move {
+        let collected = tokio::select! {
+            collected = collect(child, stdout, stderr, output) => Some(collected),
+            _ = cancel.cancelled() => None,
+        };
+        let end = match &collected {
+            Some((_, _, Ok(status))) => JobEnd::completed().with_detail(exit_detail(*status)),
+            Some((_, _, Err(_))) => JobEnd::failed("the exit status is unavailable"),
+            None => JobEnd::killed("stopped"),
+        };
+        jobs.finish(job_id, end);
+        collected
+    })
+}
 
 impl ShellTool {
     /// Turns the producer's result into the reply the model reads.
@@ -746,6 +793,81 @@ mod tests {
             outcome.output
         );
         assert!(context.jobs.list().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_background_command_returns_before_it_finishes() {
+        let dir = scratch("background");
+        let context = ctx(&dir);
+        let outcome = ShellTool::default()
+            .call(
+                &context,
+                serde_json::json!({
+                    "command": "sleep 0.2; echo done",
+                    "run_in_background": true
+                }),
+            )
+            .await
+            .expect("the arguments match the schema");
+
+        assert!(!outcome.is_error);
+        let reply: serde_json::Value =
+            serde_json::from_str(&outcome.output).expect("the reply is JSON");
+        assert_eq!(reply["status"], "running");
+        let id = reply["job_id"]
+            .as_str()
+            .expect("the reply names the job")
+            .parse::<crate::jobs::JobId>()
+            .expect("the id is well formed");
+        assert_eq!(context.jobs.list().len(), 1);
+
+        for _ in 0..100 {
+            if context
+                .jobs
+                .get(id)
+                .is_some_and(|job| job.status.is_terminal())
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        let notices = context.jobs.take_notices();
+        assert_eq!(notices.len(), 1, "the completion is reported once");
+        assert_eq!(notices[0].id, id);
+        assert!(context
+            .jobs
+            .output(id)
+            .expect("the job output")
+            .read()
+            .text
+            .contains("done"));
+        context.jobs.remove(id);
+    }
+
+    #[tokio::test]
+    async fn background_jobs_are_capped_per_session() {
+        let dir = scratch("background-limit");
+        let context = ctx(&dir);
+        let held: Vec<_> = (0..MAX_RUNNING_JOBS)
+            .map(|_| context.jobs.start(JobKind::Shell, "held"))
+            .collect();
+
+        let outcome = ShellTool::default()
+            .call(
+                &context,
+                serde_json::json!({ "command": "echo hi", "run_in_background": true }),
+            )
+            .await
+            .expect("the arguments match the schema");
+
+        assert!(outcome.is_error);
+        assert!(outcome.output.contains("jobs running"));
+
+        for job in held {
+            context.jobs.finish(job.id, JobEnd::killed("test"));
+        }
     }
 
     #[cfg(unix)]
