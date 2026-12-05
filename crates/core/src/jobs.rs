@@ -9,7 +9,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -340,6 +340,8 @@ pub struct JobBoard {
 #[derive(Debug)]
 struct Inner {
     next: AtomicU64,
+    /// Jobs that have not reported a terminal state.
+    running: AtomicUsize,
     retained_bytes: usize,
     jobs: Mutex<HashMap<JobId, Arc<JobEntry>>>,
     /// Completions of backgrounded jobs that no reader has taken yet.
@@ -397,6 +399,7 @@ impl JobBoard {
         Self {
             inner: Arc::new(Inner {
                 next: AtomicU64::new(1),
+                running: AtomicUsize::new(0),
                 retained_bytes,
                 jobs: Mutex::new(HashMap::new()),
                 notices: Mutex::new(Vec::new()),
@@ -429,6 +432,7 @@ impl JobBoard {
             .lock()
             .expect("jobs lock poisoned")
             .insert(id, entry);
+        self.inner.running.fetch_add(1, Ordering::Relaxed);
         handle
     }
 
@@ -455,6 +459,7 @@ impl JobBoard {
             }
             notify
         };
+        self.inner.running.fetch_sub(1, Ordering::Relaxed);
         if notify {
             self.push_notice(entry.summary(id));
         }
@@ -540,7 +545,22 @@ impl JobBoard {
             .lock()
             .expect("jobs lock poisoned")
             .remove(&id)?;
+        let running = !entry
+            .state
+            .lock()
+            .expect("job state lock poisoned")
+            .status
+            .is_terminal();
+        if running {
+            self.inner.running.fetch_sub(1, Ordering::Relaxed);
+        }
         Some(entry.summary(id))
+    }
+
+    /// Returns how many jobs have not reported a terminal state.
+    #[must_use]
+    pub fn running(&self) -> usize {
+        self.inner.running.load(Ordering::Relaxed)
     }
 
     /// Returns one job's projection.
@@ -777,5 +797,23 @@ mod tests {
 
         assert!(board.finish(job.id, JobEnd::completed()));
         assert!(board.take_notices().is_empty());
+    }
+
+    #[test]
+    fn running_counts_jobs_until_they_settle() {
+        let board = JobBoard::new();
+        assert_eq!(board.running(), 0);
+
+        let first = board.start(JobKind::Shell, "one");
+        let second = board.start(JobKind::Shell, "two");
+        assert_eq!(board.running(), 2);
+
+        assert!(board.finish(first.id, JobEnd::completed()));
+        assert_eq!(board.running(), 1);
+
+        assert!(board.remove(second.id).is_some());
+        assert_eq!(board.running(), 0);
+        assert!(!board.finish(second.id, JobEnd::completed()));
+        assert_eq!(board.running(), 0);
     }
 }

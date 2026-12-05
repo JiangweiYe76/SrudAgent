@@ -359,6 +359,7 @@ mod tests {
 
     use serde_json::json;
     use srud_core::client::ModelEvent;
+    use srud_core::jobs::{JobEnd, JobKind};
     use srud_protocol::acp::methods::{
         SESSION_CANCEL, SESSION_LOAD, SESSION_PROMPT, SRUD_SESSION_REGENERATE,
     };
@@ -490,6 +491,32 @@ mod tests {
 
         let result = result_of(prompt.await.unwrap());
         assert_eq!(result["stopReason"], json!("cancelled"));
+    }
+
+    #[tokio::test]
+    async fn shutdown_cancels_background_jobs() {
+        let agent = agent(stalling(vec![ModelEvent::TextDelta {
+            delta: "partial".into(),
+        }]));
+        initialize(&agent).await;
+        let session_id = new_session(&agent).await;
+        let session = agent.sessions.get(&session_id).expect("the session");
+        let job = session.jobs().start(JobKind::Shell, "sleep 60");
+
+        let jobs = session.jobs().clone();
+        let id = job.id;
+        let cancel = job.cancel.clone();
+        tokio::spawn(async move {
+            cancel.cancelled().await;
+            jobs.finish(id, JobEnd::killed("shutdown"));
+        });
+
+        assert!(
+            agent.shutdown(std::time::Duration::from_secs(2)).await,
+            "the job should stop within the timeout"
+        );
+        assert!(job.cancel.is_cancelled());
+        assert_eq!(session.jobs().running(), 0);
     }
 
     #[tokio::test]

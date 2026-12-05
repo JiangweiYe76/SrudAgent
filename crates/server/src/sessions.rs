@@ -835,6 +835,31 @@ impl SessionManager {
             .count()
     }
 
+    /// Asks every live session's background jobs to stop.
+    ///
+    /// Returns how many were running before the request. Safe to call
+    /// repeatedly while draining: a turn can start a new job after the first
+    /// pass.
+    pub fn cancel_jobs(&self) -> usize {
+        let sessions = self.sessions.lock().expect("session map lock poisoned");
+        let mut running = 0;
+        for tracked in sessions.values() {
+            running += tracked.session.jobs().running();
+            tracked.session.jobs().cancel_all();
+        }
+        running
+    }
+
+    /// Returns how many background jobs are still running across live sessions.
+    #[must_use]
+    pub fn running_jobs(&self) -> usize {
+        let sessions = self.sessions.lock().expect("session map lock poisoned");
+        sessions
+            .values()
+            .map(|tracked| tracked.session.jobs().running())
+            .sum()
+    }
+
     /// Sets a session's display title, returning whether the session existed.
     ///
     /// An empty or whitespace-only title clears it, returning the session to its
@@ -1514,6 +1539,25 @@ mod tests {
             .create(None, None)
             .await
             .expect("the workspace is creatable")
+    }
+
+    #[tokio::test]
+    async fn cancelling_jobs_signals_every_live_session() {
+        let (manager, _guard) = manager();
+        let id = create(&manager).await;
+        let session = manager.get(&id).expect("the session");
+        let job = session
+            .jobs()
+            .start(srud_core::jobs::JobKind::Shell, "sleep 60");
+
+        assert_eq!(manager.running_jobs(), 1);
+        assert_eq!(manager.cancel_jobs(), 1);
+        assert!(job.cancel.is_cancelled());
+
+        session
+            .jobs()
+            .finish(job.id, srud_core::jobs::JobEnd::killed("test"));
+        assert_eq!(manager.running_jobs(), 0);
     }
 
     /// Waits for the workspace removal `remove` fires in the background.

@@ -269,12 +269,15 @@ impl Agent {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             self.sessions.interrupt_all();
+            // Repeated because a turn that had already claimed its session can
+            // still start a job after the first pass.
+            self.sessions.cancel_jobs();
 
             // Every prompt holds a read guard for its whole turn, so a write
             // that becomes available means none is left. Probing rather than
             // awaiting the lock keeps the loop free to re-signal a turn that
             // claims the session late.
-            if self.prompt_gate.try_write().is_ok() {
+            if self.prompt_gate.try_write().is_ok() && self.sessions.running_jobs() == 0 {
                 return true;
             }
 
