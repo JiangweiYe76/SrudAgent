@@ -17,6 +17,7 @@ fn context() -> ToolContext {
         cwd: std::env::temp_dir(),
         cancel: CancellationToken::new(),
         sandbox: srud_core::sandbox::SandboxPolicy::Unrestricted,
+        jobs: srud_core::JobBoard::new(),
     }
 }
 

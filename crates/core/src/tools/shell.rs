@@ -513,6 +513,7 @@ mod tests {
             cwd: dir.to_path_buf(),
             cancel: tokio_util::sync::CancellationToken::new(),
             sandbox: crate::sandbox::SandboxPolicy::Unrestricted,
+            jobs: crate::jobs::JobBoard::new(),
         }
     }
 

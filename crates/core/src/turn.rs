@@ -1324,6 +1324,7 @@ async fn run_recorded_tool_call(
         cwd: journal.session().cwd().to_path_buf(),
         cancel: cancel.clone(),
         sandbox: sandbox.clone(),
+        jobs: journal.session().jobs().clone(),
     };
     let outcome = match tools.dispatch(&call.name, &ctx, arguments).await {
         Ok(outcome) => outcome,
