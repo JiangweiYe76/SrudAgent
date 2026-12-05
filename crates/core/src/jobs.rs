@@ -11,8 +11,10 @@ use std::fmt;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 /// Output kept per job before the oldest bytes are dropped.
@@ -355,6 +357,8 @@ struct JobEntry {
     state: Mutex<JobState>,
     output: JobOutput,
     cancel: CancellationToken,
+    /// Wakes readers waiting for the terminal state.
+    settled: Notify,
 }
 
 #[derive(Debug)]
@@ -421,6 +425,7 @@ impl JobBoard {
             }),
             output: JobOutput::new(self.inner.retained_bytes),
             cancel: CancellationToken::new(),
+            settled: Notify::new(),
         });
         let handle = JobHandle {
             id,
@@ -463,6 +468,7 @@ impl JobBoard {
         if notify {
             self.push_notice(entry.summary(id));
         }
+        entry.settled.notify_waiters();
         true
     }
 
@@ -554,6 +560,7 @@ impl JobBoard {
         if running {
             self.inner.running.fetch_sub(1, Ordering::Relaxed);
         }
+        entry.settled.notify_waiters();
         Some(entry.summary(id))
     }
 
@@ -567,6 +574,42 @@ impl JobBoard {
     #[must_use]
     pub fn get(&self, id: JobId) -> Option<JobSummary> {
         self.entry(id).map(|entry| entry.summary(id))
+    }
+
+    /// Waits for the job to settle, the timeout to pass, or cancellation.
+    ///
+    /// Returns the projection at the moment the wait ended. A timed-out or
+    /// cancelled wait leaves the job running.
+    pub async fn wait(
+        &self,
+        id: JobId,
+        timeout: Duration,
+        cancel: &CancellationToken,
+    ) -> Option<JobSummary> {
+        let entry = self.entry(id)?;
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            // Register before reading the state, so a settlement between the
+            // check and the wait cannot be missed.
+            let notified = entry.settled.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
+            let summary = entry.summary(id);
+            if summary.status.is_terminal() {
+                return Some(summary);
+            }
+
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Some(summary);
+            }
+            tokio::select! {
+                () = &mut notified => {}
+                () = tokio::time::sleep(remaining) => return Some(entry.summary(id)),
+                () = cancel.cancelled() => return Some(entry.summary(id)),
+            }
+        }
     }
 
     /// Returns every job, oldest first.
@@ -815,5 +858,41 @@ mod tests {
         assert_eq!(board.running(), 0);
         assert!(!board.finish(second.id, JobEnd::completed()));
         assert_eq!(board.running(), 0);
+    }
+
+    #[tokio::test]
+    async fn waiting_returns_when_the_job_settles() {
+        let board = JobBoard::new();
+        let job = board.start(JobKind::Shell, "sleep 1");
+        let waiter = board.clone();
+        let id = job.id;
+        let cancel = CancellationToken::new();
+        let waiting = tokio::spawn(async move {
+            waiter
+                .wait(id, Duration::from_secs(1), &cancel)
+                .await
+                .expect("the job exists")
+        });
+
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert!(board.finish(id, JobEnd::completed().with_detail("exit code: 0")));
+
+        let summary = waiting.await.expect("the waiter runs");
+        assert_eq!(summary.status, JobStatus::Completed);
+        assert_eq!(summary.detail.as_deref(), Some("exit code: 0"));
+    }
+
+    #[tokio::test]
+    async fn a_timed_out_wait_leaves_the_job_running() {
+        let board = JobBoard::new();
+        let job = board.start(JobKind::Shell, "sleep 1");
+
+        let summary = board
+            .wait(job.id, Duration::from_millis(10), &CancellationToken::new())
+            .await
+            .expect("the job exists");
+
+        assert_eq!(summary.status, JobStatus::Running);
+        board.finish(job.id, JobEnd::killed("test"));
     }
 }

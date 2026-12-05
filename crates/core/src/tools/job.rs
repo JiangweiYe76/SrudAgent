@@ -1,5 +1,7 @@
 //! The `job_output` and `job_kill` tools: read and stop background work.
 
+use std::time::Duration;
+
 use serde::Deserialize;
 use serde_json::json;
 
@@ -15,10 +17,21 @@ pub const KILL_NAME: &str = "job_kill";
 /// The most output one read hands back.
 const MAX_READ_BYTES: usize = 32 * 1024;
 
+/// The default wait when the model asks for one without a timeout.
+const DEFAULT_WAIT_MS: u64 = 30_000;
+
+/// The longest wait a model may ask for.
+const MAX_WAIT_MS: u64 = 600_000;
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Args {
     job_id: String,
+    /// Whether to block until the job settles or the timeout passes.
+    #[serde(default)]
+    wait: bool,
+    /// How long to wait, in milliseconds.
+    timeout_ms: Option<u64>,
 }
 
 /// Reads output produced since the previous read.
@@ -33,7 +46,8 @@ impl Tool for JobOutputTool {
 
     fn description(&self) -> &str {
         "Read output from a background job. Each call returns what the job produced since the \
-         previous read. Use it after a shell result reports `status` as running; do not poll \
+         previous read. Without `wait` it returns immediately. Set `wait` to block until the job \
+         settles or the timeout expires; a timed-out wait leaves the job running. Do not poll \
          while a job is still running."
     }
 
@@ -44,6 +58,14 @@ impl Tool for JobOutputTool {
                 "job_id": {
                     "type": "string",
                     "description": "The id a shell result reported, such as `job-1`."
+                },
+                "wait": {
+                    "type": "boolean",
+                    "description": "Block until the job settles or the timeout expires. A timed-out wait leaves the job running."
+                },
+                "timeout_ms": {
+                    "type": "number",
+                    "description": "Max wait in milliseconds with `wait`. Defaults to 30000 and is capped at 600000."
                 }
             },
             "required": ["job_id"],
@@ -64,11 +86,21 @@ impl Tool for JobOutputTool {
             .map_err(|err: crate::jobs::InvalidJobId| {
                 invalid_arguments(OUTPUT_NAME, err.to_string())
             })?;
-        let Some(summary) = ctx.jobs.get(id) else {
-            return Ok(no_such_job(id));
-        };
         let Some(output) = ctx.jobs.output(id) else {
             return Ok(no_such_job(id));
+        };
+        let summary = if args.wait {
+            let timeout =
+                Duration::from_millis(args.timeout_ms.unwrap_or(DEFAULT_WAIT_MS).min(MAX_WAIT_MS));
+            match ctx.jobs.wait(id, timeout, &ctx.cancel).await {
+                Some(summary) => summary,
+                None => return Ok(no_such_job(id)),
+            }
+        } else {
+            let Some(summary) = ctx.jobs.get(id) else {
+                return Ok(no_such_job(id));
+            };
+            summary
         };
 
         let read = output.read();
@@ -236,6 +268,47 @@ mod tests {
         let reply: serde_json::Value = serde_json::from_str(&outcome.output).expect("JSON");
         assert_eq!(reply["job"]["status"], "completed");
         assert_eq!(reply["job"]["detail"], "exit code: 0");
+    }
+
+    #[tokio::test]
+    async fn waiting_returns_the_terminal_state() {
+        let ctx = context();
+        let job = ctx.jobs.start(JobKind::Shell, "sleep 1");
+        let jobs = ctx.jobs.clone();
+        let id = job.id;
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            jobs.finish(id, JobEnd::completed().with_detail("exit code: 0"));
+        });
+
+        let outcome = JobOutputTool
+            .call(
+                &ctx,
+                json!({ "job_id": id.to_string(), "wait": true, "timeout_ms": 1000 }),
+            )
+            .await
+            .expect("the arguments match the schema");
+        let reply: serde_json::Value = serde_json::from_str(&outcome.output).expect("JSON");
+        assert_eq!(reply["job"]["status"], "completed");
+        assert_eq!(reply["job"]["detail"], "exit code: 0");
+    }
+
+    #[tokio::test]
+    async fn a_timed_out_wait_leaves_the_job_running() {
+        let ctx = context();
+        let job = ctx.jobs.start(JobKind::Shell, "sleep 1");
+
+        let outcome = JobOutputTool
+            .call(
+                &ctx,
+                json!({ "job_id": job.id.to_string(), "wait": true, "timeout_ms": 10 }),
+            )
+            .await
+            .expect("the arguments match the schema");
+        let reply: serde_json::Value = serde_json::from_str(&outcome.output).expect("JSON");
+        assert_eq!(reply["job"]["status"], "running");
+
+        ctx.jobs.finish(job.id, JobEnd::killed("test"));
     }
 
     #[tokio::test]
