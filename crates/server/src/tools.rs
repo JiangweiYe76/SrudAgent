@@ -8,9 +8,9 @@
 use std::sync::Arc;
 
 use srud_core::tools::{
-    edit::EditTool, grep::GrepTool, read::ReadTool, shell::ShellTool, skill::SkillTool,
-    write::WriteTool, Diagnostic, DuplicateTool, RegisteredTool, Risk, Tool, ToolPolicy,
-    ToolRegistry,
+    edit::EditTool, grep::GrepTool, job::JobKillTool, job::JobOutputTool, read::ReadTool,
+    shell::ShellTool, skill::SkillTool, write::WriteTool, Diagnostic, DuplicateTool,
+    RegisteredTool, Risk, Tool, ToolPolicy, ToolRegistry,
 };
 
 /// The builtin tool set, kept apart so a session can assemble it with other
@@ -26,6 +26,8 @@ impl BuiltinSource {
         add(&mut tools, Risk::Writes, EditTool);
         add(&mut tools, Risk::Writes, WriteTool);
         add(&mut tools, Risk::Executes, ShellTool::default());
+        add(&mut tools, Risk::ReadOnly, JobOutputTool);
+        add(&mut tools, Risk::Executes, JobKillTool);
         add(&mut tools, Risk::ReadOnly, GrepTool);
         add(&mut tools, Risk::ReadOnly, SkillTool);
         tools
@@ -78,6 +80,14 @@ mod tests {
         assert!(tools.contains("edit"), "the edit tool is registered");
         assert!(tools.contains("write"), "the write tool is registered");
         assert!(tools.contains("shell"), "the shell tool is registered");
+        assert!(
+            tools.contains("job_output"),
+            "the job output tool is registered"
+        );
+        assert!(
+            tools.contains("job_kill"),
+            "the job kill tool is registered"
+        );
         assert!(tools.contains("grep"), "the grep tool is registered");
         assert!(tools.contains("skill"), "the skill tool is registered");
     }

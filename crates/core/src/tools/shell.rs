@@ -10,11 +10,12 @@ use std::time::Duration;
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 use tokio::join;
-use tokio::process::Command;
+use tokio::process::{Child, ChildStderr, ChildStdout, Command};
 
 use srud_sandbox::{wrap_argv, SandboxPolicy, SandboxUnavailable};
 
 use super::{failure_text, stopped, Tool, ToolContext, ToolError, ToolOutcome};
+use crate::jobs::{JobEnd, JobKind, JobOutput};
 
 /// The name the model calls.
 const NAME: &str = "shell";
@@ -161,6 +162,9 @@ const MAX_CAPTURE_BYTES: usize = 1024 * 1024;
 /// The most one command may return to the model.
 const MAX_OUTPUT_BYTES: usize = 32 * 1024;
 
+/// How long a stopped command is given to exit before the call returns.
+const DEFAULT_KILL_GRACE: Duration = Duration::from_secs(2);
+
 /// What the model is told the tool does, for the shell it will run in.
 ///
 /// Derived rather than written out, so the interpreter named here is the one
@@ -176,7 +180,9 @@ fn describe(shell: &Shell) -> String {
         "Run one shell command in the working directory and report what it did. `command` is a \
          single string handed to {label}, so pipes, redirection and {chain} work. The reply is \
          JSON: `stdout`, `stderr`, `exit_code`, and `truncated`. Long output is cut from the \
-         front, so the end — where a failure shows — is always there.",
+         front, so the end — where a failure shows — is always there. A command still running \
+         after its timeout moves to the background: the reply then carries a `job_id` and the \
+         output so far, and `job_output` / `job_kill` read or stop it.",
         label = shell.label,
     )
 }
@@ -191,8 +197,12 @@ struct Args {
 /// Runs shell commands from the session's working directory.
 #[derive(Debug)]
 pub struct ShellTool {
-    /// How long one command may run before it is stopped.
+    /// How long one command may run before it leaves the call.
     timeout: Duration,
+    /// How long a stopped command is given to exit before the call returns.
+    kill_grace: Duration,
+    /// Whether a timed-out command keeps running as a job.
+    promote_on_timeout: bool,
     /// The interpreter commands are handed to.
     shell: Shell,
     /// What the model is told, built from `shell` once so `description` can lend
@@ -213,6 +223,8 @@ impl ShellTool {
         let description = describe(&shell);
         Self {
             timeout,
+            kill_grace: DEFAULT_KILL_GRACE,
+            promote_on_timeout: true,
             shell,
             description,
         }
@@ -277,76 +289,129 @@ impl Tool for ShellTool {
         let stdout = child.stdout.take().expect("stdout was piped");
         let stderr = child.stderr.take().expect("stderr was piped");
 
-        // Drained together while the command runs. Reading one to its end first would
-        // leave the child writing into a full pipe, waiting for a reader that is
-        // not coming.
-        // Run the collection in a task so cancellation can drop it (and the
-        // child with it, via kill_on_drop) without borrowing `child` here.
-        let handle = tokio::spawn(async move {
-            let (out, err) = join!(
-                read_capped(stdout, MAX_CAPTURE_BYTES),
-                read_capped(stderr, MAX_CAPTURE_BYTES)
-            );
-            let status = child.wait().await;
-            (out, err, status)
+        let job = ctx.jobs.start(JobKind::Shell, args.command.clone());
+        let jobs = ctx.jobs.clone();
+        let output = job.output.clone();
+        let job_id = job.id;
+        let job_cancel = job.cancel.clone();
+        let mut task = tokio::spawn(async move {
+            let collected = tokio::select! {
+                collected = collect(child, stdout, stderr, output) => Some(collected),
+                _ = job_cancel.cancelled() => None,
+            };
+            let end = match &collected {
+                Some((_, _, Ok(status))) => JobEnd::completed().with_detail(exit_detail(*status)),
+                Some((_, _, Err(_))) => JobEnd::failed("the exit status is unavailable"),
+                None => JobEnd::killed("stopped"),
+            };
+            jobs.finish(job_id, end);
+            collected
         });
 
-        let abort_handle = handle.abort_handle();
-        let collected = tokio::select! {
-            res = tokio::time::timeout(self.timeout, handle) => res,
-            _ = ctx.cancel.cancelled() => {
-                abort_handle.abort();
-                let hint = "The command was interrupted. Whatever it started may still be running: \
-                            the signal reaches the shell, not its children.";
-                return Ok(stopped(hint));
-            }
-        };
-
-        let (out, err, status) = match collected {
-            Ok(Ok((out, err, status))) => (out, err, status),
-            Ok(Err(_)) => {
-                let message = "The command's output could not be collected.".to_owned();
-                return Ok(ToolOutcome::failure(failure_text(message, None)));
-            }
-            Err(_) => {
-                abort_handle.abort();
-                // The signal reaches the shell, not what the shell started: a process
-                // tree is not something this holds a handle to.
+        tokio::select! {
+            result = &mut task => self.finish(result, ctx, job),
+            _ = tokio::time::sleep(self.timeout) => {
+                if self.promote_on_timeout {
+                    let read = job.output.read();
+                    let reply = serde_json::json!({
+                        "status": "running",
+                        "job_id": job.id.to_string(),
+                        "output": read.text,
+                        "lossy": read.lossy,
+                    });
+                    return Ok(ToolOutcome::success(reply.to_string()));
+                }
+                ctx.jobs.kill(job.id);
+                let _ = tokio::time::timeout(self.kill_grace, &mut task).await;
+                ctx.jobs.remove(job.id);
                 let message = format!("Stopped after {:?} without finishing.", self.timeout);
                 let hint = "Whatever the command started may still be running: the signal reaches \
                             the shell, not its children. Check for a leftover process before \
                             retrying, and split the work into steps that finish inside the limit.";
                 return Ok(ToolOutcome::failure(failure_text(message, Some(hint))));
             }
-        };
+            _ = ctx.cancel.cancelled() => {
+                ctx.jobs.kill(job.id);
+                let _ = tokio::time::timeout(self.kill_grace, &mut task).await;
+                ctx.jobs.remove(job.id);
+                let hint = "The command was interrupted. Whatever it started may still be running: \
+                            the signal reaches the shell, not its children.";
+                return Ok(stopped(hint));
+            }
+        }
+    }
+}
 
-        let status = match status {
-            Ok(status) => status,
-            Err(err) => {
+/// What a finished command produced.
+type Collected = (Vec<u8>, Vec<u8>, std::io::Result<std::process::ExitStatus>);
+
+impl ShellTool {
+    /// Turns the producer's result into the reply the model reads.
+    fn finish(
+        &self,
+        result: Result<Option<Collected>, tokio::task::JoinError>,
+        ctx: &ToolContext,
+        job: crate::jobs::JobHandle,
+    ) -> Result<ToolOutcome, ToolError> {
+        ctx.jobs.remove(job.id);
+        match result {
+            Ok(Some((out, err, Ok(status)))) => {
+                let (stdout, truncated) = ending(&String::from_utf8_lossy(&out), MAX_OUTPUT_BYTES);
+                let (stderr, _) = ending(&String::from_utf8_lossy(&err), MAX_OUTPUT_BYTES);
+                let reply = serde_json::json!({
+                    "stdout": stdout,
+                    "stderr": stderr,
+                    // The shell ran, so a non-zero exit is the command's own news rather than a
+                    // failed tool call. `is_error` is for the tool being unable to run it.
+                    "exit_code": status.code(),
+                    "truncated": truncated,
+                });
+                Ok(ToolOutcome::success(reply.to_string()))
+            }
+            Ok(Some((out, _, Err(err)))) => {
                 let message = format!("The command ran but its exit status is unavailable: {err}");
-                // Output was read, so whatever the command printed before it ended
-                // is still worth reporting.
+                // Output was read, so whatever the command printed before it ended is still
+                // worth reporting.
                 let collected_so_far = String::from_utf8_lossy(&out);
-                return Ok(ToolOutcome::failure(failure_text(
+                Ok(ToolOutcome::failure(failure_text(
                     message,
                     Some(&format!("stdout before it ended:\n{collected_so_far}")),
-                )));
+                )))
             }
-        };
-
-        let (stdout, truncated) = ending(&String::from_utf8_lossy(&out), MAX_OUTPUT_BYTES);
-        let (stderr, _) = ending(&String::from_utf8_lossy(&err), MAX_OUTPUT_BYTES);
-
-        let reply = serde_json::json!({
-            "stdout": stdout,
-            "stderr": stderr,
-            // The shell ran, so a non-zero exit is the command's own news rather than a
-            // failed tool call. `is_error` is for the tool being unable to run it.
-            "exit_code": status.code(),
-            "truncated": truncated,
-        });
-        Ok(ToolOutcome::success(reply.to_string()))
+            Ok(None) => Ok(stopped(
+                "The command was stopped before it finished. Whatever it started may still be \
+                 running.",
+            )),
+            Err(err) => Ok(ToolOutcome::failure(failure_text(
+                format!("The command's output could not be collected: {err}"),
+                None,
+            ))),
+        }
     }
+}
+
+/// The status line a completed job carries.
+fn exit_detail(status: std::process::ExitStatus) -> String {
+    match status.code() {
+        Some(code) => format!("exit code: {code}"),
+        None => "the exit status is unavailable".to_owned(),
+    }
+}
+
+/// Collects both streams while the command runs, then waits for it to exit.
+///
+/// Reading one stream to its end first would leave the child writing into a
+/// full pipe, waiting for a reader that is not coming.
+async fn collect(
+    mut child: Child,
+    stdout: ChildStdout,
+    stderr: ChildStderr,
+    output: JobOutput,
+) -> Collected {
+    let out = read_capped_into(stdout, output.clone(), false, MAX_CAPTURE_BYTES);
+    let err = read_capped_into(stderr, output, true, MAX_CAPTURE_BYTES);
+    let (out, err, status) = join!(out, err, child.wait());
+    (out, err, status)
 }
 
 /// The command set up to run `command` in `ctx`'s working directory.
@@ -454,22 +519,40 @@ fn directory_is_gone(err: &std::io::Error) -> bool {
     err.kind() == std::io::ErrorKind::NotFound || err.raw_os_error() == Some(ERROR_DIRECTORY)
 }
 
-/// Reads a stream to its end, keeping at most `cap` bytes.
+/// Reads a stream to its end, keeping at most `cap` bytes and copying what it
+/// reads into the job's output.
 ///
 /// Draining continues past the cap: a reader that stopped there would close the
 /// read end, and the child's next write would fail with a broken pipe instead
 /// of letting it finish.
-async fn read_capped<R>(reader: R, cap: usize) -> Vec<u8>
+async fn read_capped_into<R>(reader: R, output: JobOutput, stderr: bool, cap: usize) -> Vec<u8>
 where
     R: tokio::io::AsyncRead + Unpin,
 {
     let mut reader = reader;
-    let mut buf = Vec::new();
-    // An error part-way through has already yielded what came before it, and that
-    // is worth more to the model than the error.
-    let _ = (&mut reader).take(cap as u64).read_to_end(&mut buf).await;
-    let _ = tokio::io::copy(&mut reader, &mut tokio::io::sink()).await;
-    buf
+    let mut kept = Vec::new();
+    let mut buffer = vec![0_u8; 8 * 1024];
+    loop {
+        match reader.read(&mut buffer).await {
+            Ok(0) => break,
+            Ok(read) => {
+                let text = String::from_utf8_lossy(&buffer[..read]);
+                if stderr {
+                    output.append_stderr(&text);
+                } else {
+                    output.append(&text);
+                }
+                if kept.len() < cap {
+                    let take = (cap - kept.len()).min(read);
+                    kept.extend_from_slice(&buffer[..take]);
+                }
+            }
+            // An error part-way through has already yielded what came before it, and
+            // that is worth more to the model than the error.
+            Err(_) => break,
+        }
+    }
+    kept
 }
 
 /// The last `limit` bytes of `text`, and whether anything was dropped.
@@ -617,11 +700,41 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn stops_a_command_that_outlasts_its_budget() {
+    async fn a_command_that_outlasts_its_budget_moves_to_the_background() {
         let dir = scratch("timeout");
+        let context = ctx(&dir);
         let tool = ShellTool::new(Duration::from_millis(150));
         let outcome = tool
-            .call(&ctx(&dir), serde_json::json!({ "command": "sleep 30" }))
+            .call(&context, serde_json::json!({ "command": "sleep 30" }))
+            .await
+            .expect("the arguments match the schema");
+
+        assert!(!outcome.is_error);
+        let reply: serde_json::Value =
+            serde_json::from_str(&outcome.output).expect("the reply is JSON");
+        assert_eq!(reply["status"], "running");
+        let id = reply["job_id"]
+            .as_str()
+            .expect("the reply names the job")
+            .parse::<crate::jobs::JobId>()
+            .expect("the id is well formed");
+        assert_eq!(context.jobs.list().len(), 1);
+
+        context.jobs.kill(id);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_that_outlasts_its_budget_is_stopped_when_promotion_is_off() {
+        let dir = scratch("timeout-no-promotion");
+        let mut tool = ShellTool::new(Duration::from_millis(150));
+        tool.promote_on_timeout = false;
+        tool.kill_grace = Duration::from_millis(100);
+        let context = ctx(&dir);
+
+        let outcome = tool
+            .call(&context, serde_json::json!({ "command": "sleep 30" }))
             .await
             .expect("the arguments match the schema");
 
@@ -631,11 +744,22 @@ mod tests {
             "the reply says it was stopped: {}",
             outcome.output
         );
-        assert!(
-            outcome.output.contains("may still be running"),
-            "the reply says what is left over: {}",
-            outcome.output
-        );
+        assert!(context.jobs.list().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_finished_command_leaves_no_job_behind() {
+        let dir = scratch("no-job");
+        let context = ctx(&dir);
+
+        let outcome = ShellTool::default()
+            .call(&context, serde_json::json!({ "command": "echo hi" }))
+            .await
+            .expect("the arguments match the schema");
+
+        assert!(!outcome.is_error);
+        assert!(context.jobs.list().is_empty());
     }
 
     #[cfg(unix)]
@@ -741,7 +865,9 @@ mod tests {
         let writer = tokio::spawn(async move {
             tokio::io::AsyncWriteExt::write_all(&mut writer, &vec![b'x'; 4096]).await
         });
-        let kept = read_capped(reader, 1024).await;
+        let ctx = ctx(&std::env::temp_dir());
+        let job = ctx.jobs.start(JobKind::Shell, "flood");
+        let kept = read_capped_into(reader, job.output, false, 1024).await;
 
         assert_eq!(kept.len(), 1024);
         writer

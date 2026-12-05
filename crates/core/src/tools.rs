@@ -7,6 +7,7 @@
 
 pub mod edit;
 pub mod grep;
+pub mod job;
 pub mod read;
 pub mod shell;
 pub mod skill;

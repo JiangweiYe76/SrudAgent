@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
+use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -33,6 +34,26 @@ impl JobId {
 impl fmt::Display for JobId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "job-{}", self.0)
+    }
+}
+
+/// Why a string is not a job id.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("`{0}` is not a job id; write job-<number>")]
+pub struct InvalidJobId(pub String);
+
+impl FromStr for JobId {
+    type Err = InvalidJobId;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let number = text.strip_prefix("job-").unwrap_or(text);
+        if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err(InvalidJobId(text.to_owned()));
+        }
+        number
+            .parse()
+            .map(Self)
+            .map_err(|_| InvalidJobId(text.to_owned()))
     }
 }
 
@@ -181,6 +202,8 @@ struct Chunk {
     /// Absolute offset of this chunk's first byte.
     offset: u64,
     text: String,
+    /// Whether the chunk came from the command's error stream.
+    stderr: bool,
 }
 
 impl JobOutput {
@@ -196,8 +219,17 @@ impl JobOutput {
         }
     }
 
-    /// Appends text produced by the job.
+    /// Appends text produced by the job's standard output.
     pub fn append(&self, text: &str) {
+        self.append_chunk(text, false);
+    }
+
+    /// Appends text produced by the job's error stream.
+    pub fn append_stderr(&self, text: &str) {
+        self.append_chunk(text, true);
+    }
+
+    fn append_chunk(&self, text: &str, stderr: bool) {
         if text.is_empty() {
             return;
         }
@@ -208,6 +240,7 @@ impl JobOutput {
         state.chunks.push_back(Chunk {
             offset,
             text: text.to_owned(),
+            stderr,
         });
         while state.retained > state.retain {
             let Some(front) = state.chunks.pop_front() else {
@@ -230,12 +263,12 @@ impl JobOutput {
             .front()
             .map_or(state.total, |chunk| chunk.offset);
         let lossy = state.cursor < first;
-        let text = state
-            .chunks
-            .iter()
-            .filter(|chunk| chunk.offset + chunk.text.len() as u64 > state.cursor)
-            .map(|chunk| chunk.text.as_str())
-            .collect();
+        let text = render(
+            state
+                .chunks
+                .iter()
+                .filter(|chunk| chunk.offset + chunk.text.len() as u64 > state.cursor),
+        );
         state.cursor = state.total;
         OutputRead { text, lossy }
     }
@@ -244,11 +277,7 @@ impl JobOutput {
     #[must_use]
     pub fn tail(&self, max_bytes: usize) -> String {
         let state = self.state.lock().expect("job output lock poisoned");
-        let text: String = state
-            .chunks
-            .iter()
-            .map(|chunk| chunk.text.as_str())
-            .collect();
+        let text = render(state.chunks.iter());
         if text.len() <= max_bytes {
             return text;
         }
@@ -257,6 +286,27 @@ impl JobOutput {
             start += 1;
         }
         text[start..].to_owned()
+    }
+}
+
+/// Joins chunks for a reader: standard output first, error output after it as
+/// one labelled section.
+fn render<'a>(chunks: impl Iterator<Item = &'a Chunk>) -> String {
+    let mut out = String::new();
+    let mut err = String::new();
+    for chunk in chunks {
+        if chunk.stderr {
+            err.push_str(&chunk.text);
+        } else {
+            out.push_str(&chunk.text);
+        }
+    }
+    if err.is_empty() {
+        out
+    } else if out.is_empty() {
+        format!("[stderr]\n{err}")
+    } else {
+        format!("{out}\n[stderr]\n{err}")
     }
 }
 
@@ -579,5 +629,26 @@ mod tests {
 
         assert!(first.cancel.is_cancelled());
         assert!(second.cancel.is_cancelled());
+    }
+
+    #[test]
+    fn job_ids_parse_from_their_display_form() {
+        let id: JobId = "job-3".parse().expect("a displayed id parses");
+        assert_eq!(id.get(), 3);
+        assert_eq!("3".parse::<JobId>().expect("a bare number parses").get(), 3);
+
+        for text in ["", "job-", "job-x", "j-3", "-3"] {
+            assert!(text.parse::<JobId>().is_err(), "{text:?} parsed");
+        }
+    }
+
+    #[test]
+    fn stderr_is_rendered_as_its_own_section() {
+        let board = JobBoard::new();
+        let job = board.start(JobKind::Shell, "printf");
+        job.output.append("out");
+        job.output.append_stderr("err");
+
+        assert_eq!(job.output.read().text, "out\n[stderr]\nerr");
     }
 }
