@@ -7,6 +7,7 @@
 
 pub mod edit;
 pub mod grep;
+pub mod job;
 pub mod read;
 pub mod shell;
 pub mod skill;
@@ -22,6 +23,8 @@ use serde::{Deserialize, Serialize};
 
 use srud_sandbox::SandboxPolicy;
 
+use crate::jobs::JobBoard;
+
 /// What a tool needs to know about the run it is part of.
 #[derive(Debug, Clone)]
 pub struct ToolContext {
@@ -36,6 +39,11 @@ pub struct ToolContext {
     /// Full access is [`SandboxPolicy::Unrestricted`]: a tool sees no OS boundary
     /// and imposes none of its own.
     pub sandbox: SandboxPolicy,
+    /// The background work started by the session this tool runs in.
+    ///
+    /// A tool that can outlive its call registers the work here instead of
+    /// keeping the turn blocked on it.
+    pub jobs: JobBoard,
 }
 
 /// What a tool produced.
@@ -742,6 +750,7 @@ mod tests {
             cwd: PathBuf::from("workspace"),
             cancel: tokio_util::sync::CancellationToken::new(),
             sandbox: crate::sandbox::SandboxPolicy::Unrestricted,
+            jobs: crate::jobs::JobBoard::new(),
         }
     }
 

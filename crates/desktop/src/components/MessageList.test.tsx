@@ -361,6 +361,31 @@ describe('following the bottom while streaming', () => {
     expect(container.textContent).not.toContain('<env-context-update>');
   });
 
+  it('folds a finished background job into its own card', () => {
+    const text =
+      '<job-result>\n  <job id="job-1" kind="shell" status="completed">sleep 5 — exit code: 0</job>\n</job-result>';
+    const container = render([
+      turn({
+        id: 't1',
+        contextBlocks: [{ kind: 'job', text }],
+      }),
+    ]);
+
+    expect(container.textContent).toContain('Background job');
+
+    const trigger = [...container.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('Background job'),
+    );
+    act(() => {
+      trigger?.click();
+    });
+
+    expect(container.textContent).toContain('job-1');
+    expect(container.textContent).toContain('shell completed');
+    expect(container.textContent).toContain('sleep 5');
+    expect(container.textContent).not.toContain('<job-result>');
+  });
+
   it('names the model in the opening context block', () => {
     const text =
       '<env-context>\n  <cwd>/work</cwd>\n  <model>Acme / Fast</model>\n  <date>2026-10-02 14:35</date>\n</env-context>';

@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { toast } from 'sonner';
 import type {
   Attachment,
+  BackgroundJob,
   ContextBlock,
   McpStatus,
   ModelOptions,
@@ -30,6 +31,7 @@ import {
   deleteSession as requestDelete,
   forkSession as requestFork,
   initialize,
+  killJob as requestKillJob,
   listSessions,
   loadSession,
   newSession,
@@ -48,9 +50,11 @@ import {
   sendPrompt,
   steerTurn as requestSteer,
   SESSION_NOT_FOUND,
+  SRUD_JOB_UPDATED,
   SRUD_SESSION_COMPACTED,
   SRUD_SESSION_COMPACTION_DELTA,
   SRUD_SESSION_MCP_STATUS,
+  SRUD_TURN_ENDED,
   setSessionTitle,
   type Json,
 } from './acp';
@@ -208,11 +212,13 @@ function turnIdOf(params: Json): string | null {
 // them apart from something the user typed.
 const CONTEXT_OPEN = '<env-context>';
 const CONTEXT_UPDATE_OPEN = '<env-context-update>';
+const JOB_RESULT_OPEN = '<job-result>';
 
 // Which context block a user message is, when it is one.
 function contextKindOf(text: string): ContextBlock['kind'] | null {
   if (text.startsWith(CONTEXT_OPEN)) return 'context';
   if (text.startsWith(CONTEXT_UPDATE_OPEN)) return 'update';
+  if (text.startsWith(JOB_RESULT_OPEN)) return 'job';
   return null;
 }
 
@@ -464,19 +470,18 @@ function applyUpdate(
 
   const turn = { ...found.turns[index] };
 
-  // A turn this update opens is the replay catching up with a reply that
-  // already listed its end, so it lands closed (see `replayTurnEnds`). A turn
-  // already open under the id keeps whatever it has: updates land in it live.
-  if (
-    found.opened &&
-    replayedEnd !== undefined &&
-    turn.endReason === undefined
-  ) {
-    turn.endReason = replayedEnd.endReason;
+  // A turn whose end the agent already reported — by the reply a replay came
+  // with, or by the status channel for one it started on its own — lands
+  // closed however its updates are ordered. Updates that arrive afterwards
+  // still fill it in; they just no longer describe a running turn.
+  const announcedEnd = replayedEnd ?? liveEndOf(session, turnIdOf(params));
+  if (announcedEnd !== undefined && turn.endReason === undefined) {
+    turn.endReason = announcedEnd.endReason;
     turn.endedAt = Date.now();
-    if (replayedEnd.error !== undefined) {
-      turn.error = { message: replayedEnd.error };
+    if (announcedEnd.error !== undefined) {
+      turn.error = { message: announcedEnd.error };
     }
+    forgetLiveEnd(session.backendId, announcedEnd.turnId);
   }
 
   if (kind === 'user_message_chunk') {
@@ -717,6 +722,9 @@ interface SessionState {
   removeFollowup: (index: number) => void;
   steerFollowup: (index: number) => void;
   stopTurn: () => void;
+  // Asks the agent to stop one of the active session's background jobs. The row
+  // shows a stopping state until the job's own settled event arrives.
+  stopJob: (jobId: string) => void;
   // Discards a finished turn's output and asks the model again in the same
   // place. The message the turn answered stays where it is, and the new answer
   // fills the same turn when it arrives.
@@ -950,6 +958,98 @@ function applyMcpStatus(params: Json) {
         : session,
     ),
   }));
+}
+
+function parseJob(value: Json | undefined): BackgroundJob | null {
+  if (!value) return null;
+  const status = value.status;
+  if (
+    status !== 'running' &&
+    status !== 'completed' &&
+    status !== 'failed' &&
+    status !== 'killed'
+  )
+    return null;
+  return {
+    id: String(value.id ?? ''),
+    kind: String(value.kind ?? ''),
+    label: String(value.label ?? ''),
+    status,
+    ...(typeof value.detail === 'string' ? { detail: value.detail } : {}),
+  };
+}
+
+function applyJobUpdate(params: Json) {
+  const backendId =
+    typeof params.sessionId === 'string' ? params.sessionId : '';
+  if (!backendId) return;
+  const event = typeof params.event === 'string' ? params.event : '';
+  const job = parseJob(params.job as Json | undefined);
+  const removed = typeof params.jobId === 'string' ? params.jobId : null;
+
+  useSessionStore.setState((s) => {
+    let changed = false;
+    const sessions = s.sessions.map((session) => {
+      if (session.backendId !== backendId) return session;
+      const jobs = session.jobs ?? [];
+      if (event === 'removed') {
+        if (removed === null) return session;
+        const next = jobs.filter((entry) => entry.id !== removed);
+        if (next.length === jobs.length) return session;
+        changed = true;
+        return { ...session, jobs: next };
+      }
+      if (!job) return session;
+      const index = jobs.findIndex((entry) => entry.id === job.id);
+      changed = true;
+      return {
+        ...session,
+        jobs:
+          index === -1
+            ? [...jobs, job].slice(-20)
+            : jobs.map((entry) => (entry.id === job.id ? job : entry)),
+      };
+    });
+    return changed ? { sessions } : s;
+  });
+}
+
+// Closes a turn the agent ended without a `session/prompt` reply.
+//
+// A completion turn the agent starts on its own has no request for the client to
+// await, so its end arrives on the status channel. When the turn is not on
+// screen yet the end is remembered instead; the update that opens it applies the
+// end on the way in, which keeps the order the two channels deliver them in from
+// mattering.
+function applyTurnEnded(params: Json) {
+  const backendId =
+    typeof params.sessionId === 'string' ? params.sessionId : '';
+  const turnId = typeof params.turnId === 'string' ? params.turnId : '';
+  if (!backendId || !turnId) return;
+  const stopReason =
+    typeof params.stopReason === 'string' ? params.stopReason : 'end_turn';
+  const error = typeof params.error === 'string' ? params.error : undefined;
+  const end: LoadedTurnEnd = {
+    turnId,
+    endReason: error !== undefined ? 'error' : mapStopReason(stopReason),
+    ...(error !== undefined ? { error } : {}),
+  };
+
+  const session = useSessionStore
+    .getState()
+    .sessions.find((s) => s.backendId === backendId);
+  const turn = session?.turns.find((t) => t.backendTurnId === turnId);
+  if (!session || !turn) {
+    rememberLiveTurnEnd(backendId, end);
+    return;
+  }
+  if (turn.endReason !== undefined) return;
+  closeTurn(
+    session.id,
+    turn.id,
+    end.endReason,
+    end.error !== undefined ? { message: end.error } : undefined,
+  );
 }
 
 function beginReopen(backendId: string) {
@@ -1201,6 +1301,38 @@ function replayEndOf(
   return replayTurnEnds.get(session.backendId)?.get(turnId);
 }
 
+// Turn endings announced on the status channel rather than by a prompt reply.
+//
+// A turn the agent starts on its own — one answering a background job — has no
+// `session/prompt` promise to close it on the client, so the agent announces its
+// end separately. The status can arrive before the turn's first update, which
+// is what makes the turn on screen in the first place, so an end with no turn to
+// close is kept until that turn opens.
+const liveTurnEnds = new Map<string, Map<string, LoadedTurnEnd>>();
+
+function rememberLiveTurnEnd(backendId: string, end: LoadedTurnEnd) {
+  const ends = liveTurnEnds.get(backendId) ?? new Map<string, LoadedTurnEnd>();
+  ends.set(end.turnId, end);
+  liveTurnEnds.set(backendId, ends);
+}
+
+// How a live turn ended, when the agent has already said so.
+function liveEndOf(
+  session: Session,
+  turnId: string | null,
+): LoadedTurnEnd | undefined {
+  if (turnId === null || session.backendId === null) return undefined;
+  return liveTurnEnds.get(session.backendId)?.get(turnId);
+}
+
+function forgetLiveEnd(backendId: string | null, turnId: string) {
+  if (backendId === null) return;
+  const ends = liveTurnEnds.get(backendId);
+  if (!ends) return;
+  ends.delete(turnId);
+  if (ends.size === 0) liveTurnEnds.delete(backendId);
+}
+
 // A session is busy while its newest turn has not been closed. Cancellation is
 // cooperative, so the turn stays open until `session/prompt` resolves — the
 // stop button must stay enabled for that whole window.
@@ -1348,6 +1480,14 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         onNotify((method, params) => {
           if (method === SRUD_SESSION_MCP_STATUS) {
             applyMcpStatus(params);
+            return;
+          }
+          if (method === SRUD_JOB_UPDATED) {
+            applyJobUpdate(params);
+            return;
+          }
+          if (method === SRUD_TURN_ENDED) {
+            applyTurnEnded(params);
             return;
           }
           if (method === SRUD_SESSION_COMPACTION_DELTA) {
@@ -1699,6 +1839,32 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // A refusal here leaves the turn running, which the stop button still
       // offers to try again, so it is reported and not carried further.
       toast.error(t('turn.stopFailed'));
+    });
+  },
+
+  stopJob: (jobId) => {
+    const session = get().sessions.find((s) => s.id === get().activeId);
+    if (!session?.backendId) return;
+    // The row shows "stopping" from the click, not from the reply: the job can
+    // settle before the reply lands, and its own event is what moves it to its
+    // terminal state. Only a running row is touched in either direction, so a
+    // rejection that arrives after the job settled cannot disturb it.
+    const markStopping = (stopping: boolean) =>
+      set((s) => ({
+        sessions: s.sessions.map((sess) => {
+          if (sess.id !== session.id) return sess;
+          const jobs = sess.jobs?.map((job) =>
+            job.id === jobId && job.status === 'running'
+              ? { ...job, stopping }
+              : job,
+          );
+          return jobs ? { ...sess, jobs } : sess;
+        }),
+      }));
+    markStopping(true);
+    void requestKillJob(session.backendId, jobId).catch(() => {
+      markStopping(false);
+      toast.error(t('jobs.stopFailed'));
     });
   },
 

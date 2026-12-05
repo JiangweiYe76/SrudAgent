@@ -41,6 +41,7 @@ impl Agent {
         // The servers the session was created with: ACP carries them again on
         // resume, because a log holds no record of what was spawned.
         self.attach_mcp_servers_if_needed(&request.session_id, &loaded.cwd, &request.mcp_servers)?;
+        self.watch_jobs(&request.session_id);
         // No replay: a client asking to resume is saying it already has the
         // conversation.
         self.broadcast_title(&request.session_id, loaded.title.clone());
@@ -62,6 +63,7 @@ impl Agent {
             return Err(err);
         }
         self.attach_mcp_servers_if_needed(&request.session_id, &loaded.cwd, &request.mcp_servers)?;
+        self.watch_jobs(&request.session_id);
 
         // Replayed before the response, because ACP requires the client to have
         // the whole conversation by the time `session/load` resolves. Anything

@@ -28,6 +28,7 @@ fn ctx(dir: &Path, level: SandboxLevel) -> ToolContext {
         cwd: dir.to_path_buf(),
         cancel: tokio_util::sync::CancellationToken::new(),
         sandbox: level.policy(dir),
+        jobs: srud_core::JobBoard::new(),
     }
 }
 

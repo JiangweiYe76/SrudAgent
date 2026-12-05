@@ -21,7 +21,7 @@ use srud_core::session::Session;
 use srud_core::session_event::{MessageId, SessionEvent};
 use srud_core::session_log::{RecordError, SessionLog, Volatile};
 use srud_core::tools::{RegisteredTool, Risk, Tool, ToolContext, ToolOutcome, ToolRegistry};
-use srud_core::types::{Event, EventSink, ResponseItem, TurnEndReason, TurnInput};
+use srud_core::types::{Event, EventSink, ResponseItem, Role, TurnEndReason, TurnInput};
 use srud_core::{run_turn, run_turn_with, TurnError, TurnOptions};
 
 /// One recorded thing and what had been announced by the time it was written.
@@ -1693,4 +1693,86 @@ async fn a_failed_tool_is_recorded_as_failed() {
         .expect("a tool result was recorded");
 
     assert!(recorded, "the failure is recorded, not left to the text");
+}
+
+#[tokio::test]
+async fn a_wake_turn_answers_a_completion_without_an_input() {
+    // A background job delivers its completion by starting a turn of its own.
+    // There is no user message for it to record: the completion block is the
+    // input, and it sits at the head of the turn.
+    let log = Volatile::new();
+    let timeline = Timeline::default();
+    let session = session();
+    let client = Scripted::new(vec![vec![
+        ModelEvent::TextDelta {
+            delta: "done".into(),
+        },
+        ModelEvent::Done,
+    ]]);
+
+    let job = session
+        .jobs()
+        .start(srud_core::jobs::JobKind::Shell, "sleep 60");
+    assert!(session.jobs().mark_background(job.id));
+    assert!(session
+        .jobs()
+        .finish(job.id, srud_core::jobs::JobEnd::completed()));
+
+    let result = run_turn_with(
+        &session,
+        TurnInput::default(),
+        TurnOptions {
+            wake: true,
+            ..TurnOptions::default()
+        },
+        &client,
+        &tools(),
+        &log,
+        &timeline,
+    )
+    .await
+    .expect("the wake turn runs");
+    assert_eq!(result.reason, TurnEndReason::Completed);
+
+    let state = session.state();
+    let history = state.history();
+    assert_eq!(history.len(), 2, "the completion block and the answer");
+    let ResponseItem::Message { role, content } = &history[0] else {
+        panic!("expected the completion block, got {:?}", history[0]);
+    };
+    assert_eq!(*role, Role::User);
+    assert!(content.starts_with("<job-result>"), "{content}");
+    assert!(content.contains("job-1"), "{content}");
+    assert_eq!(history[1], ResponseItem::assistant("done"));
+    assert!(session.jobs().take_notices().is_empty());
+}
+
+#[tokio::test]
+async fn a_wake_turn_without_a_completion_sends_no_request() {
+    // The notice can be consumed between the check that starts a wake and the
+    // turn opening. Nothing is left to answer then, so no request goes out.
+    let log = Volatile::new();
+    let timeline = Timeline::default();
+    let session = session();
+    let client = Scripted::new(vec![]);
+
+    let result = run_turn_with(
+        &session,
+        TurnInput::default(),
+        TurnOptions {
+            wake: true,
+            ..TurnOptions::default()
+        },
+        &client,
+        &tools(),
+        &log,
+        &timeline,
+    )
+    .await
+    .expect("the wake turn closes");
+    assert_eq!(result.reason, TurnEndReason::Completed);
+    assert!(
+        session.state().history().is_empty(),
+        "nothing was recorded to answer"
+    );
 }

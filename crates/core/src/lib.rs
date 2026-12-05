@@ -9,6 +9,7 @@
 //! - [`types`] — the vocabulary: [`Op`], [`Event`], [`ResponseItem`].
 //! - [`session`] — session state and the active turn control block.
 //! - [`context`] — the env-context block recorded ahead of each turn.
+//! - [`jobs`] — background work that outlives the tool call that started it.
 //! - [`tools`] — the [`Tool`](tools::Tool) trait and the registry.
 //! - [`client`] — the model seam: [`ModelClient`](client::ModelClient).
 //! - [`prompt`] — building a model request from session history.
@@ -21,6 +22,7 @@
 pub mod client;
 pub mod compact;
 pub mod context;
+pub mod jobs;
 pub mod prompt;
 pub mod session;
 pub mod session_event;
@@ -35,6 +37,10 @@ pub mod types;
 pub use srud_sandbox as sandbox;
 pub use srud_sandbox::{BoundedPolicy, SandboxLevel, SandboxPolicy, SandboxUnavailable};
 
+pub use jobs::{
+    InvalidJobId, JobBoard, JobEnd, JobEvent, JobHandle, JobId, JobKind, JobOutput, JobStatus,
+    JobSummary, OutputRead,
+};
 pub use session::{ActiveTurnGuard, OpenedTurn, Session, SessionState};
 pub use session_event::{MessageId, SessionEvent};
 pub use session_log::{RecordError, SessionLog, Volatile};

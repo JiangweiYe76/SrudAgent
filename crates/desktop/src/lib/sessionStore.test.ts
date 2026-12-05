@@ -112,6 +112,8 @@ async function boot(
     regenerateFails?: boolean;
     // Makes the compaction request refuse.
     compactFails?: boolean;
+    // Makes stopping a background job refuse.
+    killFails?: boolean;
     // Holds the compaction reply open, so a test can watch what is on screen
     // while the summary is still being written.
     holdCompact?: boolean;
@@ -253,6 +255,9 @@ async function boot(
             summary: '## Goal\nfix',
             afterTurns: 1,
           });
+        case '_srud/unstable/job/kill':
+          if (options.killFails) throw new Error('kill refused');
+          return reply(payload.id, { outcome: 'cancellation-requested' });
         case 'session/delete':
           if (options.failDelete) throw new Error('delete refused');
           if (options.holdDelete)
@@ -304,6 +309,40 @@ async function boot(
         jsonrpc: '2.0',
         method: '_srud/unstable/session/mcp_status',
         params: { sessionId: id ?? 'S-unknown', ...status },
+      },
+    });
+  };
+  const fireJob = (params: Record<string, unknown>, sessionId?: string) => {
+    const id =
+      sessionId ??
+      useSessionStore
+        .getState()
+        .sessions.find((x) => x.id === useSessionStore.getState().activeId)
+        ?.backendId;
+    mocks.notifyCb?.({
+      payload: {
+        jsonrpc: '2.0',
+        method: '_srud/unstable/job/updated',
+        params: { sessionId: id ?? 'S-unknown', ...params },
+      },
+    });
+  };
+  // A turn the agent ended on its own, which has no prompt reply to close it.
+  const fireTurnEnded = (
+    params: Record<string, unknown>,
+    sessionId?: string,
+  ) => {
+    const id =
+      sessionId ??
+      useSessionStore
+        .getState()
+        .sessions.find((x) => x.id === useSessionStore.getState().activeId)
+        ?.backendId;
+    mocks.notifyCb?.({
+      payload: {
+        jsonrpc: '2.0',
+        method: '_srud/unstable/turn/ended',
+        params: { sessionId: id ?? 'S-unknown', ...params },
       },
     });
   };
@@ -363,6 +402,8 @@ async function boot(
     deleteGate: del,
     fire,
     fireStatus,
+    fireJob,
+    fireTurnEnded,
     fireCompacted,
     fireCompactionDelta,
     active,
@@ -413,6 +454,235 @@ describe('sessionStore live path', () => {
       state: 'failed',
       servers: [{ name: 'context7', state: 'failed', error: 'boom' }],
     });
+  });
+
+  it('a background job lands on the session it names', async () => {
+    const { useSessionStore, fireJob } = await boot({
+      listed: [{ sessionId: 'S1', cwd: '/tmp', title: 'Listed' }],
+    });
+    const listed = useSessionStore
+      .getState()
+      .sessions.find((s) => s.backendId === 'S1')!;
+
+    fireJob(
+      {
+        event: 'started',
+        job: {
+          id: 'job-1',
+          kind: 'shell',
+          label: 'sleep 60',
+          status: 'running',
+        },
+      },
+      'S1',
+    );
+    let updated = useSessionStore
+      .getState()
+      .sessions.find((s) => s.id === listed.id)!;
+    expect(updated.jobs).toEqual([
+      { id: 'job-1', kind: 'shell', label: 'sleep 60', status: 'running' },
+    ]);
+
+    fireJob(
+      {
+        event: 'settled',
+        job: {
+          id: 'job-1',
+          kind: 'shell',
+          label: 'sleep 60',
+          status: 'completed',
+          detail: 'exit code: 0',
+        },
+      },
+      'S1',
+    );
+    updated = useSessionStore
+      .getState()
+      .sessions.find((s) => s.id === listed.id)!;
+    expect(updated.jobs?.[0]).toMatchObject({
+      status: 'completed',
+      detail: 'exit code: 0',
+    });
+
+    fireJob({ event: 'removed', jobId: 'job-1' }, 'S1');
+    updated = useSessionStore
+      .getState()
+      .sessions.find((s) => s.id === listed.id)!;
+    expect(updated.jobs).toEqual([]);
+  });
+
+  it('stops a background job and waits for its settled event', async () => {
+    const { useSessionStore, fireJob, calls } = await boot({
+      listed: [{ sessionId: 'S1', cwd: '/tmp', title: 'Listed' }],
+    });
+    const listed = useSessionStore
+      .getState()
+      .sessions.find((s) => s.backendId === 'S1')!;
+    fireJob(
+      {
+        event: 'started',
+        job: {
+          id: 'job-1',
+          kind: 'shell',
+          label: 'sleep 60',
+          status: 'running',
+        },
+      },
+      'S1',
+    );
+
+    useSessionStore.getState().stopJob('job-1');
+    let updated = useSessionStore
+      .getState()
+      .sessions.find((s) => s.id === listed.id)!;
+    expect(updated.jobs?.[0].stopping).toBe(true);
+    await vi.waitFor(() => {
+      expect(calls).toContain('_srud/unstable/job/kill');
+    });
+
+    // The reply only says the cancellation was delivered; the row stays
+    // stopping until the job's own settled event names its terminal state.
+    expect(updated.jobs?.[0].status).toBe('running');
+
+    fireJob(
+      {
+        event: 'settled',
+        job: {
+          id: 'job-1',
+          kind: 'shell',
+          label: 'sleep 60',
+          status: 'killed',
+          detail: 'stopped by the user',
+        },
+      },
+      'S1',
+    );
+    updated = useSessionStore
+      .getState()
+      .sessions.find((s) => s.id === listed.id)!;
+    expect(updated.jobs?.[0]).toMatchObject({
+      status: 'killed',
+      detail: 'stopped by the user',
+    });
+    expect(updated.jobs?.[0].stopping).toBeUndefined();
+  });
+
+  it('clears the stopping mark when the stop request fails', async () => {
+    const { useSessionStore, fireJob } = await boot({
+      killFails: true,
+      listed: [{ sessionId: 'S1', cwd: '/tmp', title: 'Listed' }],
+    });
+    const listed = useSessionStore
+      .getState()
+      .sessions.find((s) => s.backendId === 'S1')!;
+    fireJob(
+      {
+        event: 'started',
+        job: {
+          id: 'job-1',
+          kind: 'shell',
+          label: 'sleep 60',
+          status: 'running',
+        },
+      },
+      'S1',
+    );
+
+    useSessionStore.getState().stopJob('job-1');
+    await vi.waitFor(() => {
+      const updated = useSessionStore
+        .getState()
+        .sessions.find((s) => s.id === listed.id)!;
+      expect(updated.jobs?.[0].stopping).toBe(false);
+    });
+    expect(mocks.toast.error).toHaveBeenCalled();
+  });
+
+  it('a turn the agent ends on its own closes on its status', async () => {
+    const {
+      useSessionStore,
+      active,
+      fire,
+      fireTurnEnded,
+      prompt,
+      waitForBackend,
+    } = await boot();
+    const { isBusy } = await import('./sessionStore');
+    useSessionStore.getState().sendTurn('hi');
+    await waitForBackend();
+    fire(
+      {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'ok' },
+      },
+      { turnId: 'T1' },
+    );
+    prompt.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => {
+      expect(isBusy(active())).toBe(false);
+    });
+
+    // A completion turn has no prompt behind it: its updates open it, and the
+    // status is what closes it.
+    const block =
+      '<job-result>\n  <job id="job-1" kind="shell" status="completed">sleep 5 — exit code: 0</job>\n</job-result>';
+    fire(
+      {
+        sessionUpdate: 'user_message_chunk',
+        content: { type: 'text', text: block },
+      },
+      { turnId: 'T2' },
+    );
+    expect(active().turns).toHaveLength(2);
+    expect(isBusy(active())).toBe(true);
+
+    fireTurnEnded({ turnId: 'T2', stopReason: 'end_turn' });
+    expect(active().turns[1].endReason).toBe('completed');
+    expect(active().turns[1].contextBlocks).toEqual([
+      { kind: 'job', text: block },
+    ]);
+    expect(isBusy(active())).toBe(false);
+  });
+
+  it('an end that arrives before the turn closes it when it opens', async () => {
+    const {
+      useSessionStore,
+      active,
+      fire,
+      fireTurnEnded,
+      prompt,
+      waitForBackend,
+    } = await boot();
+    const { isBusy } = await import('./sessionStore');
+    useSessionStore.getState().sendTurn('hi');
+    await waitForBackend();
+    fire(
+      {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'ok' },
+      },
+      { turnId: 'T1' },
+    );
+    prompt.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => {
+      expect(isBusy(active())).toBe(false);
+    });
+
+    // The status channel and the update stream are separate, so the end can
+    // arrive first. It waits for the turn it names rather than being dropped.
+    fireTurnEnded({ turnId: 'T2', stopReason: 'end_turn' });
+    expect(active().turns).toHaveLength(1);
+
+    fire(
+      {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'job finished' },
+      },
+      { turnId: 'T2' },
+    );
+    expect(active().turns).toHaveLength(2);
+    expect(active().turns[1].endReason).toBe('completed');
+    expect(isBusy(active())).toBe(false);
   });
 
   it('an MCP status that arrives before session/new answers is kept', async () => {
@@ -1376,6 +1646,30 @@ describe('sessionStore live path', () => {
       content: { type: 'text', text: 'lo' },
     });
     expect(active().turns[0].steps[0].assistantText).toBe('Hello');
+
+    prompt.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => {
+      expect(active().turns[0].endReason).toBe('completed');
+    });
+  });
+
+  it('shows a finished background job as its own card', async () => {
+    const { useSessionStore, active, fire, prompt, waitForBackend } =
+      await boot();
+    useSessionStore.getState().sendTurn('hi');
+    await waitForBackend();
+
+    const block =
+      '<job-result>\n  <job id="job-1" kind="shell" status="completed">sleep 5 — exit code: 0</job>\n</job-result>';
+    fire({
+      sessionUpdate: 'user_message_chunk',
+      content: { type: 'text', text: block },
+    });
+
+    const turn = active().turns[0];
+    expect(turn.userInput).toBe('hi');
+    expect(turn.steeredInputs).toBeUndefined();
+    expect(turn.contextBlocks).toEqual([{ kind: 'job', text: block }]);
 
     prompt.resolve({ stopReason: 'end_turn' });
     await vi.waitFor(() => {

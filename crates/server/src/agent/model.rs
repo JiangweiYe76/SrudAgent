@@ -6,8 +6,9 @@
 //! thinking levels are offered; a switch re-projects the stored level onto the
 //! new model's vocabulary.
 
-use super::{parse_params, session_not_found, Agent};
+use super::{parse_params, session_not_found, Agent, ModelProviders};
 use crate::providers::{self};
+use crate::sessions::SessionManager;
 use serde_json::Value;
 use srud_core::client::ModelClient;
 use srud_protocol::acp::{
@@ -19,6 +20,104 @@ use srud_protocol::error::{INTERNAL_ERROR, INVALID_PARAMS, METHOD_NOT_FOUND};
 use srud_protocol::srud::methods::{SessionConfigOptionsRequest, SessionConfigOptionsResponse};
 use std::sync::Arc;
 
+/// The model client a session runs on.
+///
+/// Resolved per turn rather than held for the agent's life: the selection can
+/// change between two turns of one session, and a turn has to run on whichever
+/// model was chosen when it started. Free rather than a method because a turn
+/// the job watcher starts on its own needs the same resolution without holding
+/// the agent.
+pub(super) fn resolve_client(
+    fixed: Option<&Arc<dyn ModelClient>>,
+    providers: Option<&ModelProviders>,
+    sessions: &SessionManager,
+    id: &SessionId,
+) -> Result<Arc<dyn ModelClient>, AcpError> {
+    // The client the host fixed at construction, when it fixed one.
+    let fixed = || {
+        fixed.cloned().ok_or_else(|| {
+            AcpError::new(
+                INTERNAL_ERROR,
+                "the host supplied no model client and this session names no model",
+            )
+        })
+    };
+    let Some(providers) = providers else {
+        return fixed();
+    };
+    // A session that names no model is one created before any provider was
+    // configured, or restored from a log written then. It runs on the client
+    // the host supplied, which is what it ran on before — and when the host
+    // supplied none, nothing is picked on the user's behalf. This is the
+    // path a session takes when nobody has chosen its model yet, or when the
+    // configured default names something that is no longer there. Saying so
+    // is more use than running on a model nobody asked for.
+    let Some(reference) = sessions.model(id) else {
+        return fixed().map_err(|_| {
+            AcpError::new(
+                INVALID_PARAMS,
+                "this session has no model yet; choose one from the model picker",
+            )
+        });
+    };
+
+    let (provider, model) = providers.store.resolve(&reference).map_err(|err| {
+        // The session names a model that is no longer configured. Refused
+        // rather than quietly run on something else: a turn recorded under
+        // one model while another answered would make the log a lie about
+        // what produced it.
+        AcpError::new(
+            INVALID_PARAMS,
+            format!("this session's model is no longer configured: {err}"),
+        )
+    })?;
+    providers
+        .factory
+        .build(
+            &provider,
+            &model,
+            model.thinking_request(sessions.thinking(id)),
+        )
+        .map_err(|err| {
+            AcpError::new(
+                INTERNAL_ERROR,
+                format!("cannot build a client for `{reference}`: {err}"),
+            )
+        })
+}
+
+/// The configured context window of a session's model.
+///
+/// `None` when the host configured no providers, the session names no model,
+/// the model is no longer configured, or no window was set for it — in each
+/// case usage reports simply go unshown rather than guessed at.
+pub(super) fn context_size(
+    providers: Option<&ModelProviders>,
+    sessions: &SessionManager,
+    id: &SessionId,
+) -> Option<u64> {
+    let providers = providers?;
+    let reference = sessions.model(id)?;
+    let (_provider, model) = providers.store.resolve(&reference).ok()?;
+    model.context_window
+}
+
+/// The provider and model a session runs on, as the model itself reads it.
+///
+/// `None` when the host configured no providers, the session names no model,
+/// or the reference no longer resolves — in each case there is no label the
+/// environment block could honestly carry.
+pub(super) fn model_label(
+    providers: Option<&ModelProviders>,
+    sessions: &SessionManager,
+    id: &SessionId,
+) -> Option<String> {
+    let providers = providers?;
+    let reference = sessions.model(id)?;
+    let (provider, model) = providers.store.resolve(&reference).ok()?;
+    Some(format!("{} / {}", provider.name, model.label()))
+}
+
 impl Agent {
     /// The model client a session runs on.
     ///
@@ -26,48 +125,12 @@ impl Agent {
     /// change between two turns of one session, and a turn has to run on
     /// whichever model was chosen when it started.
     pub(super) fn client_for(&self, id: &SessionId) -> Result<Arc<dyn ModelClient>, AcpError> {
-        let Some(providers) = &self.providers else {
-            return self.fixed_client();
-        };
-        // A session that names no model is one created before any provider was
-        // configured, or restored from a log written then. It runs on the client
-        // the host supplied, which is what it ran on before — and when the host
-        // supplied none, nothing is picked on the user's behalf. This is the
-        // path a session takes when nobody has chosen its model yet, or when the
-        // configured default names something that is no longer there. Saying so
-        // is more use than running on a model nobody asked for.
-        let Some(reference) = self.sessions.model(id) else {
-            return self.fixed_client().map_err(|_| {
-                AcpError::new(
-                    INVALID_PARAMS,
-                    "this session has no model yet; choose one from the model picker",
-                )
-            });
-        };
-
-        let (provider, model) = providers.store.resolve(&reference).map_err(|err| {
-            // The session names a model that is no longer configured. Refused
-            // rather than quietly run on something else: a turn recorded under
-            // one model while another answered would make the log a lie about
-            // what produced it.
-            AcpError::new(
-                INVALID_PARAMS,
-                format!("this session's model is no longer configured: {err}"),
-            )
-        })?;
-        providers
-            .factory
-            .build(
-                &provider,
-                &model,
-                model.thinking_request(self.sessions.thinking(id)),
-            )
-            .map_err(|err| {
-                AcpError::new(
-                    INTERNAL_ERROR,
-                    format!("cannot build a client for `{reference}`: {err}"),
-                )
-            })
+        resolve_client(
+            self.model.as_ref(),
+            self.providers.as_ref(),
+            &self.sessions,
+            id,
+        )
     }
 
     /// The configured context window of the session's model.
@@ -76,10 +139,7 @@ impl Agent {
     /// model, the model is no longer configured, or no window was set for it —
     /// in each case usage reports simply go unshown rather than guessed at.
     pub(super) fn context_size_for(&self, id: &SessionId) -> Option<u64> {
-        let providers = self.providers.as_ref()?;
-        let reference = self.sessions.model(id)?;
-        let (_provider, model) = providers.store.resolve(&reference).ok()?;
-        model.context_window
+        context_size(self.providers.as_ref(), &self.sessions, id)
     }
 
     /// The provider and model a session runs on, as the model itself reads it.
@@ -88,20 +148,7 @@ impl Agent {
     /// or the reference no longer resolves — in each case there is no label the
     /// environment block could honestly carry.
     pub(super) fn model_label(&self, id: &SessionId) -> Option<String> {
-        let providers = self.providers.as_ref()?;
-        let reference = self.sessions.model(id)?;
-        let (provider, model) = providers.store.resolve(&reference).ok()?;
-        Some(format!("{} / {}", provider.name, model.label()))
-    }
-
-    /// The client the host fixed at construction, when it fixed one.
-    fn fixed_client(&self) -> Result<Arc<dyn ModelClient>, AcpError> {
-        self.model.clone().ok_or_else(|| {
-            AcpError::new(
-                INTERNAL_ERROR,
-                "the host supplied no model client and this session names no model",
-            )
-        })
+        model_label(self.providers.as_ref(), &self.sessions, id)
     }
 
     /// The model selector, as this session should be offered it.

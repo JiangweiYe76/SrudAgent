@@ -26,6 +26,7 @@ fn ctx(dir: &Path) -> ToolContext {
         cwd: dir.to_path_buf(),
         cancel: tokio_util::sync::CancellationToken::new(),
         sandbox: srud_core::sandbox::SandboxPolicy::Unrestricted,
+        jobs: srud_core::JobBoard::new(),
     }
 }
 
@@ -52,6 +53,7 @@ async fn shell_failure(dir: &Path, command: &str) -> ToolOutcome {
                 cwd: missing,
                 cancel: tokio_util::sync::CancellationToken::new(),
                 sandbox: srud_core::sandbox::SandboxPolicy::Unrestricted,
+                jobs: srud_core::JobBoard::new(),
             },
             serde_json::json!({ "command": command }),
         )

@@ -22,6 +22,7 @@ use std::path::Path;
 
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 
+use crate::jobs::JobSummary;
 use crate::prompt::ContextChange;
 use crate::types::{ResponseItem, Role};
 
@@ -43,6 +44,12 @@ pub const SUMMARY_OPEN_TAG: &str = "<compaction-summary>";
 
 /// The tag closing the same block.
 pub const SUMMARY_CLOSE_TAG: &str = "</compaction-summary>";
+
+/// The tag opening a background-job completion block.
+pub const JOB_RESULT_OPEN_TAG: &str = "<job-result>";
+
+/// The tag closing the same block.
+pub const JOB_RESULT_CLOSE_TAG: &str = "</job-result>";
 
 /// The date format: local date and wall-clock time to the minute.
 const DATE_FORMAT: &str = "%Y-%m-%d %H:%M";
@@ -145,6 +152,37 @@ pub fn summary_item(summary: &str) -> ResponseItem {
     ResponseItem::user(render_summary(summary))
 }
 
+/// Renders background jobs that finished since the last request.
+#[must_use]
+pub fn render_jobs(jobs: &[JobSummary]) -> String {
+    let lines: Vec<String> = jobs
+        .iter()
+        .map(|job| {
+            let body = match job.detail.as_deref() {
+                Some(detail) => format!("{} — {}", escape(&job.label), escape(detail)),
+                None => escape(&job.label),
+            };
+            format!(
+                "  <job id=\"{}\" kind=\"{}\" status=\"{}\">{}</job>",
+                job.id,
+                job.kind.as_str(),
+                job.status.as_str(),
+                body
+            )
+        })
+        .collect();
+    format!(
+        "{JOB_RESULT_OPEN_TAG}\n{}\n{JOB_RESULT_CLOSE_TAG}",
+        lines.join("\n")
+    )
+}
+
+/// Builds the history item that reports finished background jobs.
+#[must_use]
+pub fn job_result_item(jobs: &[JobSummary]) -> ResponseItem {
+    ResponseItem::user(render_jobs(jobs))
+}
+
 /// Whether an item is a context block rather than something the user said.
 #[must_use]
 pub fn is_item(item: &ResponseItem) -> bool {
@@ -154,6 +192,7 @@ pub fn is_item(item: &ResponseItem) -> bool {
             if content.starts_with(OPEN_TAG)
                 || content.starts_with(UPDATE_OPEN_TAG)
                 || content.starts_with(SUMMARY_OPEN_TAG)
+                || content.starts_with(JOB_RESULT_OPEN_TAG)
     )
 }
 
@@ -242,6 +281,23 @@ mod tests {
             .with_ymd_and_hms(2026, 10, 2, hour, minute, 0)
             .single()
             .expect("unambiguous local time")
+    }
+
+    #[test]
+    fn finished_jobs_render_as_a_context_block() {
+        let jobs = vec![JobSummary {
+            id: "job-3".parse().expect("a job id"),
+            kind: crate::jobs::JobKind::Shell,
+            label: "sleep 300".into(),
+            status: crate::jobs::JobStatus::Completed,
+            detail: Some("exit code: 0".into()),
+        }];
+
+        assert_eq!(
+            render_jobs(&jobs),
+            "<job-result>\n  <job id=\"job-3\" kind=\"shell\" status=\"completed\">sleep 300 — exit code: 0</job>\n</job-result>"
+        );
+        assert!(is_item(&job_result_item(&jobs)));
     }
 
     #[test]

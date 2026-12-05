@@ -63,6 +63,12 @@ pub const SRUD_SESSION_SET_TITLE: &str = "_srud/unstable/session/set_title";
 /// refresh the session on screen without replaying it.
 pub const SRUD_SESSION_CONFIG_OPTIONS: &str = "_srud/unstable/session/config_options";
 
+/// Client -> agent: ask a background job to stop.
+///
+/// Only the cancellation is requested; the terminal state arrives on
+/// [`SRUD_JOB_UPDATED`](crate::srud::JOB_UPDATED) once the producer exits.
+pub const SRUD_JOB_KILL: &str = "_srud/unstable/job/kill";
+
 /// Client -> agent: replace the session's history with a summary of it.
 ///
 /// ACP defines no stable compaction method, so this is SrudAgent's own. It

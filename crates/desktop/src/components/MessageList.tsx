@@ -16,6 +16,7 @@ import {
   Info,
   Loader2,
   RotateCcw,
+  Terminal,
   Wrench,
 } from 'lucide-react';
 import type { Attachment, ContextBlock, Step, Turn } from '@/lib/types';
@@ -266,6 +267,24 @@ function contextRows(block: ContextBlock): ContextRow[] {
     return rows;
   }
 
+  if (block.kind === 'job') {
+    const rows: ContextRow[] = [];
+    const jobs = /<job\s+([^>]*)>([\s\S]*?)<\/job>/g;
+    for (const match of block.text.matchAll(jobs)) {
+      const [, attrs, rawBody] = match;
+      const id = /id="([^"]*)"/.exec(attrs)?.[1];
+      const kind = /kind="([^"]*)"/.exec(attrs)?.[1];
+      const status = /status="([^"]*)"/.exec(attrs)?.[1];
+      const body = rawBody.trim();
+      const summary = [kind, status].filter(Boolean).join(' ');
+      rows.push({
+        label: id ?? t('context.jobFallback'),
+        value: body ? `${summary} — ${body}` : summary,
+      });
+    }
+    return rows;
+  }
+
   const rows: ContextRow[] = [];
   const tags =
     /<(date|model|skill-added|skill-removed|server-added|server-removed)>([\s\S]*?)<\/\1>/g;
@@ -315,11 +334,17 @@ function ContextBlockCard({
     >
       <div className="rounded-lg border border-border bg-muted text-[12.5px]">
         <CollapsibleTrigger className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left">
-          <Info className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          {block.kind === 'job' ? (
+            <Terminal className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          ) : (
+            <Info className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          )}
           <span className="text-muted-foreground">
-            {block.kind === 'update'
-              ? t('context.updateTitle')
-              : t('context.title')}
+            {block.kind === 'job'
+              ? t('context.jobTitle')
+              : block.kind === 'update'
+                ? t('context.updateTitle')
+                : t('context.title')}
           </span>
           <span className="flex-1" />
           <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform [[data-state=open]_&]:rotate-180" />

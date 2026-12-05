@@ -170,8 +170,9 @@ export interface Attachment {
 // A block the agent wrote to describe the session rather than something the user
 // said: where and when the session runs, and what has changed since.
 export interface ContextBlock {
-  // The opening context, or a later change to what it described.
-  kind: 'context' | 'update';
+  // The opening context, a later change to what it described, or a background
+  // job that settled.
+  kind: 'context' | 'update' | 'job';
   // The block as the model reads it, tags included.
   text: string;
 }
@@ -249,6 +250,18 @@ export interface McpStatus {
   servers: McpServerStatus[];
 }
 
+/** One background job as the session reports it. */
+export interface BackgroundJob {
+  id: string;
+  kind: string;
+  label: string;
+  status: 'running' | 'completed' | 'failed' | 'killed';
+  detail?: string;
+  // Set by this client while a stop it asked for is on its way. The agent's
+  // own `settled` event clears it by replacing the job with its terminal state.
+  stopping?: boolean;
+}
+
 export interface Session {
   id: string;
   // The backend session id, once the session exists on the agent. Null until
@@ -281,6 +294,8 @@ export interface Session {
   // The MCP servers this session runs with, and how far their connections got.
   // Absent until the agent reports them.
   mcpStatus?: McpStatus;
+  // Background jobs the agent reported for this session, newest last.
+  jobs?: BackgroundJob[];
   turns: Turn[];
   // Token usage, once a step has reported any. Absent for a session whose
   // model has no configured window — the agent sends nothing to show.

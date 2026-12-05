@@ -8,6 +8,7 @@ use futures::StreamExt;
 use srud_core::client::{
     ModelClient, ModelError, ModelEvent, ModelRequest, ModelRequestItem, ModelStream,
 };
+use srud_core::jobs::{JobEnd, JobKind};
 use srud_core::session::Session;
 use srud_core::session_log::Volatile;
 use srud_core::tools::{
@@ -209,6 +210,57 @@ async fn a_plain_exchange_records_history_and_emits_in_order() {
         &history[2],
         ResponseItem::Message { role: Role::Assistant, content } if content == "Hello"
     ));
+}
+
+#[tokio::test]
+async fn a_finished_background_job_reaches_the_next_request() {
+    let session = session();
+    let sink = Recorder::default();
+    let (tools, _calls) = tool_registry();
+    let job = session.jobs().start(JobKind::Shell, "sleep 1");
+    assert!(session.jobs().mark_background(job.id));
+    assert!(session
+        .jobs()
+        .finish(job.id, JobEnd::completed().with_detail("exit code: 0")));
+
+    let client = Scripted::new(vec![vec![text("ok"), done()]]);
+    let log = Volatile::new();
+
+    srud_core::run_turn(
+        &session,
+        TurnInput {
+            text: "hi".into(),
+            images: Vec::new(),
+        },
+        client.as_ref(),
+        &tools,
+        &log,
+        &sink,
+    )
+    .await
+    .expect("turn runs");
+
+    let requests = client.requests();
+    let request = requests.first().expect("the model was asked");
+    let user_text = request
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            ModelRequestItem::Message {
+                role: Role::User,
+                content,
+            } => Some(content.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(
+        user_text.contains("<job-result>"),
+        "the notice is in the request"
+    );
+    assert!(user_text.contains("job-1"));
+    assert!(user_text.contains("exit code: 0"));
 }
 
 #[tokio::test]

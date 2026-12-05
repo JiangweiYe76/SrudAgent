@@ -369,6 +369,58 @@ describe('the MCP status indicator', () => {
   });
 });
 
+describe('the background jobs panel', () => {
+  it('opens from the composer label and keeps finished jobs reachable', () => {
+    render({
+      jobs: [
+        {
+          id: 'job-1',
+          kind: 'shell',
+          label: 'sleep 60',
+          status: 'completed',
+          detail: 'exit code: 0',
+        },
+      ],
+    });
+
+    // The count is only for running work, but the label stays as the way back
+    // into the panel once everything has finished.
+    const chip = [...container.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Background jobs',
+    );
+    expect(chip).not.toBeNull();
+
+    act(() => chip!.click());
+
+    const dialog = document.body.querySelector('[role="dialog"]');
+    expect(dialog?.textContent).toContain('sleep 60');
+    expect(dialog?.textContent).toContain('Completed');
+    expect(dialog?.textContent).toContain('exit code: 0');
+  });
+
+  it("hands a running job's stop request to the owner", () => {
+    const onStopJob = vi.fn();
+    render({
+      jobs: [
+        { id: 'job-1', kind: 'shell', label: 'sleep 60', status: 'running' },
+      ],
+      onStopJob,
+    });
+
+    const chip = [...container.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('background job'),
+    );
+    act(() => chip!.click());
+
+    const stop = [...document.body.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Stop',
+    );
+    act(() => stop!.click());
+
+    expect(onStopJob).toHaveBeenCalledWith('job-1');
+  });
+});
+
 describe('the way back to the bottom', () => {
   it('is offered only while the reader is away from it', () => {
     render();
