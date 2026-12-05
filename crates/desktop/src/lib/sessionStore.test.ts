@@ -112,6 +112,8 @@ async function boot(
     regenerateFails?: boolean;
     // Makes the compaction request refuse.
     compactFails?: boolean;
+    // Makes stopping a background job refuse.
+    killFails?: boolean;
     // Holds the compaction reply open, so a test can watch what is on screen
     // while the summary is still being written.
     holdCompact?: boolean;
@@ -253,6 +255,9 @@ async function boot(
             summary: '## Goal\nfix',
             afterTurns: 1,
           });
+        case '_srud/unstable/job/kill':
+          if (options.killFails) throw new Error('kill refused');
+          return reply(payload.id, { outcome: 'cancellation-requested' });
         case 'session/delete':
           if (options.failDelete) throw new Error('delete refused');
           if (options.holdDelete)
@@ -504,6 +509,93 @@ describe('sessionStore live path', () => {
       .getState()
       .sessions.find((s) => s.id === listed.id)!;
     expect(updated.jobs).toEqual([]);
+  });
+
+  it('stops a background job and waits for its settled event', async () => {
+    const { useSessionStore, fireJob, calls } = await boot({
+      listed: [{ sessionId: 'S1', cwd: '/tmp', title: 'Listed' }],
+    });
+    const listed = useSessionStore
+      .getState()
+      .sessions.find((s) => s.backendId === 'S1')!;
+    fireJob(
+      {
+        event: 'started',
+        job: {
+          id: 'job-1',
+          kind: 'shell',
+          label: 'sleep 60',
+          status: 'running',
+        },
+      },
+      'S1',
+    );
+
+    useSessionStore.getState().stopJob('job-1');
+    let updated = useSessionStore
+      .getState()
+      .sessions.find((s) => s.id === listed.id)!;
+    expect(updated.jobs?.[0].stopping).toBe(true);
+    await vi.waitFor(() => {
+      expect(calls).toContain('_srud/unstable/job/kill');
+    });
+
+    // The reply only says the cancellation was delivered; the row stays
+    // stopping until the job's own settled event names its terminal state.
+    expect(updated.jobs?.[0].status).toBe('running');
+
+    fireJob(
+      {
+        event: 'settled',
+        job: {
+          id: 'job-1',
+          kind: 'shell',
+          label: 'sleep 60',
+          status: 'killed',
+          detail: 'stopped by the user',
+        },
+      },
+      'S1',
+    );
+    updated = useSessionStore
+      .getState()
+      .sessions.find((s) => s.id === listed.id)!;
+    expect(updated.jobs?.[0]).toMatchObject({
+      status: 'killed',
+      detail: 'stopped by the user',
+    });
+    expect(updated.jobs?.[0].stopping).toBeUndefined();
+  });
+
+  it('clears the stopping mark when the stop request fails', async () => {
+    const { useSessionStore, fireJob } = await boot({
+      killFails: true,
+      listed: [{ sessionId: 'S1', cwd: '/tmp', title: 'Listed' }],
+    });
+    const listed = useSessionStore
+      .getState()
+      .sessions.find((s) => s.backendId === 'S1')!;
+    fireJob(
+      {
+        event: 'started',
+        job: {
+          id: 'job-1',
+          kind: 'shell',
+          label: 'sleep 60',
+          status: 'running',
+        },
+      },
+      'S1',
+    );
+
+    useSessionStore.getState().stopJob('job-1');
+    await vi.waitFor(() => {
+      const updated = useSessionStore
+        .getState()
+        .sessions.find((s) => s.id === listed.id)!;
+      expect(updated.jobs?.[0].stopping).toBe(false);
+    });
+    expect(mocks.toast.error).toHaveBeenCalled();
   });
 
   it('a turn the agent ends on its own closes on its status', async () => {

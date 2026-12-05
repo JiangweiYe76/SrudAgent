@@ -8,7 +8,7 @@ use serde_json::Value;
 use srud_protocol::acp::methods::{
     INITIALIZE, SESSION_CANCEL, SESSION_CLOSE, SESSION_DELETE, SESSION_LIST, SESSION_LOAD,
     SESSION_NEW, SESSION_PROMPT, SESSION_RESUME, SESSION_SET_CONFIG_OPTION, SESSION_SET_MODE,
-    SRUD_MCP_DELETE, SRUD_MCP_IMPORT, SRUD_MCP_LIST, SRUD_MCP_SET, SRUD_MCP_TOOLS,
+    SRUD_JOB_KILL, SRUD_MCP_DELETE, SRUD_MCP_IMPORT, SRUD_MCP_LIST, SRUD_MCP_SET, SRUD_MCP_TOOLS,
     SRUD_PROVIDER_DELETE, SRUD_PROVIDER_LIST, SRUD_PROVIDER_SET, SRUD_PROVIDER_SET_DEFAULT,
     SRUD_SESSION_COMPACT, SRUD_SESSION_CONFIG_OPTIONS, SRUD_SESSION_FORK, SRUD_SESSION_REGENERATE,
     SRUD_SESSION_SET_TITLE, SRUD_SESSION_STEER, SRUD_SKILLS_LIST, SRUD_SKILLS_READ,
@@ -73,6 +73,9 @@ impl MethodTable {
         register!(table, cancel, SESSION_CANCEL, |agent, params| agent
             .handle_cancel(params)
             .map(|()| Value::Object(Default::default())));
+        register!(table, job_kill, SRUD_JOB_KILL, |agent, params| agent
+            .handle_job_kill(params)
+            .map(serialize));
         register!(table, list, SESSION_LIST, |agent, params| agent
             .handle_list(params)
             .await

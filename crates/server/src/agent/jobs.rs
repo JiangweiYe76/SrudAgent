@@ -1,16 +1,55 @@
 //! Background job notifications for connected clients.
 
+use std::sync::atomic::Ordering;
+
 use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
-use srud_core::jobs::JobEvent;
-use srud_protocol::acp::SessionId;
+use srud_core::jobs::{InvalidJobId, JobEvent, JobId};
+use srud_protocol::acp::{AcpError, SessionId};
+use srud_protocol::error::{INTERNAL_ERROR, INVALID_PARAMS};
+use srud_protocol::srud::methods::{JobKillOutcome, JobKillRequest, JobKillResponse};
 use srud_protocol::srud::JOB_UPDATED;
 
 use super::wake::Wake;
-use super::Agent;
+use super::{parse_params, Agent};
 
 impl Agent {
+    /// Asks one of a session's background jobs to stop.
+    ///
+    /// Only the cancellation is delivered; the terminal state follows on the
+    /// job's own `settled` event. The completion notice is left in place, so
+    /// the model learns the user stopped it the same way it learns of any
+    /// completion.
+    pub(super) fn handle_job_kill(&self, params: Value) -> Result<JobKillResponse, AcpError> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(AcpError::new(INTERNAL_ERROR, "the agent is shutting down"));
+        }
+
+        let request: JobKillRequest = parse_params(params)?;
+        let session = self.require_session(&request.session_id)?;
+        let id: JobId = request
+            .job_id
+            .parse()
+            .map_err(|err: InvalidJobId| AcpError::new(INVALID_PARAMS, err.to_string()))?;
+        if session.jobs().get(id).is_none() {
+            return Err(AcpError::new(
+                INVALID_PARAMS,
+                format!("there is no job `{id}` in this session"),
+            ));
+        }
+
+        let requested = session.jobs().kill_with(id, "stopped by the user");
+        Ok(JobKillResponse {
+            outcome: if requested {
+                JobKillOutcome::CancellationRequested
+            } else {
+                JobKillOutcome::AlreadyFinished
+            },
+            meta: None,
+        })
+    }
+
     /// Forwards a session's background job changes to clients.
     ///
     /// Registering twice is a no-op: a client that loads the same session again
@@ -106,7 +145,8 @@ mod tests {
     use srud_core::client::ModelEvent;
     use srud_core::jobs::{JobEnd, JobKind};
     use srud_core::types::{ResponseItem, Role};
-    use srud_protocol::acp::methods::SESSION_NEW;
+    use srud_protocol::acp::methods::{SESSION_NEW, SRUD_JOB_KILL};
+    use srud_protocol::error::INVALID_PARAMS;
     use srud_protocol::srud::TURN_ENDED;
 
     async fn next_status(
@@ -201,5 +241,77 @@ mod tests {
             })
             .expect("the completion block is in history");
         assert!(block.contains("job-1"), "{block}");
+    }
+
+    #[tokio::test]
+    async fn a_client_can_stop_a_background_job() {
+        let agent = agent(scripted(vec![]));
+        initialize(&agent).await;
+        let session_id = new_session(&agent).await;
+        let session = agent.sessions.get(&session_id).expect("the session");
+        let job = session.jobs().start(JobKind::Shell, "sleep 60");
+        assert!(session.jobs().mark_background(job.id));
+
+        let reply = result_of(
+            agent
+                .handle(request(
+                    SRUD_JOB_KILL,
+                    json!({
+                        "sessionId": session_id.0.as_ref(),
+                        "jobId": job.id.to_string(),
+                    }),
+                ))
+                .await,
+        );
+        assert_eq!(reply["outcome"], json!("cancellation-requested"));
+        assert!(job.cancel.is_cancelled());
+
+        // The producer reports the terminal state; the board names who asked.
+        assert!(session.jobs().finish(job.id, JobEnd::killed("stopped")));
+        let summary = session.jobs().get(job.id).expect("the job is still listed");
+        assert_eq!(summary.detail.as_deref(), Some("stopped by the user"));
+    }
+
+    #[tokio::test]
+    async fn stopping_a_finished_job_reports_that_it_already_ended() {
+        let agent = agent(scripted(vec![]));
+        initialize(&agent).await;
+        let session_id = new_session(&agent).await;
+        let session = agent.sessions.get(&session_id).expect("the session");
+        let job = session.jobs().start(JobKind::Shell, "echo hi");
+        assert!(session.jobs().finish(job.id, JobEnd::completed()));
+
+        let reply = result_of(
+            agent
+                .handle(request(
+                    SRUD_JOB_KILL,
+                    json!({
+                        "sessionId": session_id.0.as_ref(),
+                        "jobId": job.id.to_string(),
+                    }),
+                ))
+                .await,
+        );
+        assert_eq!(reply["outcome"], json!("already-finished"));
+    }
+
+    #[tokio::test]
+    async fn stopping_an_unknown_job_is_invalid_params() {
+        let agent = agent(scripted(vec![]));
+        initialize(&agent).await;
+        let session_id = new_session(&agent).await;
+
+        let error = error_of(
+            agent
+                .handle(request(
+                    SRUD_JOB_KILL,
+                    json!({
+                        "sessionId": session_id.0.as_ref(),
+                        "jobId": "job-9",
+                    }),
+                ))
+                .await,
+        );
+        assert_eq!(i32::from(error.code), INVALID_PARAMS);
     }
 }

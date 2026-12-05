@@ -257,6 +257,9 @@ export interface BackgroundJob {
   label: string;
   status: 'running' | 'completed' | 'failed' | 'killed';
   detail?: string;
+  // Set by this client while a stop it asked for is on its way. The agent's
+  // own `settled` event clears it by replacing the job with its terminal state.
+  stopping?: boolean;
 }
 
 export interface Session {

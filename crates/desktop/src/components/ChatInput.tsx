@@ -8,6 +8,7 @@ import {
   Loader2,
   Scissors,
   Square,
+  Terminal,
   TextCursorInput,
   Trash2,
   TriangleAlert,
@@ -27,6 +28,7 @@ import type {
 import { Button } from '@/components/ui/button';
 import { ContextMenu } from '@/components/ContextMenu';
 import { ImagePreview } from '@/components/ImagePreview';
+import { JobsModal } from '@/components/JobsModal';
 import { SandboxModeSelect } from '@/components/SandboxModeSelect';
 import { UsageModal } from '@/components/UsageModal';
 
@@ -74,6 +76,8 @@ interface ChatInputProps {
   mcpStatus?: McpStatus;
   // Background jobs the agent reported for this session.
   jobs?: BackgroundJob[];
+  // Asks the agent to stop one of those jobs.
+  onStopJob?: (jobId: string) => void;
   // Reports the composer's height, so the conversation can keep enough room
   // under its last message: the box floats over the list, and queued messages
   // make it taller than any fixed padding allows for.
@@ -110,6 +114,7 @@ export const ChatInput = memo(function ChatInput({
   onSandboxModeSelect,
   mcpStatus,
   jobs,
+  onStopJob,
   onHeightChange,
   showScrollToBottom = false,
   onScrollToBottom,
@@ -117,6 +122,7 @@ export const ChatInput = memo(function ChatInput({
   // The detail view behind the ring. It lives here so the indicator and its
   // modal come and go together with the usage data itself.
   const [usageOpen, setUsageOpen] = useState(false);
+  const [jobsOpen, setJobsOpen] = useState(false);
   const [preview, setPreview] = useState<Attachment | null>(null);
   const [draftSelection, setDraftSelection] = useState<DraftSelection | null>(
     null,
@@ -460,7 +466,7 @@ export const ChatInput = memo(function ChatInput({
             onSelect={onSandboxModeSelect}
           />
           <McpStatusIndicator status={mcpStatus} />
-          <JobStatusIndicator jobs={jobs} />
+          <JobStatusIndicator jobs={jobs} onOpen={() => setJobsOpen(true)} />
         </div>
         <div className="flex items-center gap-1.5">
           {usage && (
@@ -503,6 +509,12 @@ export const ChatInput = memo(function ChatInput({
           onCompact={onCompact}
         />
       )}
+      <JobsModal
+        jobs={jobs}
+        open={jobsOpen}
+        onOpenChange={setJobsOpen}
+        onStop={onStopJob ? (job) => onStopJob(job.id) : undefined}
+      />
       <ImagePreview image={preview} onClose={closePreview} />
     </div>
   );
@@ -693,24 +705,40 @@ function McpStatusIndicator({ status }: { status?: McpStatus }) {
   );
 }
 
-// Background jobs still running, beside the MCP state.
+// Background jobs this session has started, beside the MCP state.
 //
-// Completed jobs are not listed: their result has already entered the
-// conversation as a notice, and a count that only grows says nothing useful.
-function JobStatusIndicator({ jobs }: { jobs?: BackgroundJob[] }) {
-  const running = (jobs ?? []).filter((job) => job.status === 'running');
-  if (running.length === 0) return null;
+// Running ones are counted, because that is what the reader is waiting on. Once
+// they all finish the label stays as the way back into the panel: the commands
+// are still worth reading, and their results are already in the conversation.
+function JobStatusIndicator({
+  jobs,
+  onOpen,
+}: {
+  jobs?: BackgroundJob[];
+  onOpen: () => void;
+}) {
+  const all = jobs ?? [];
+  if (all.length === 0) return null;
+  const running = all.filter((job) => job.status === 'running');
   const detail = running.map((job) => `${job.label} (${job.kind})`).join('\n');
   return (
-    <span
-      className="flex items-center gap-1.5 px-1 text-[11px] text-muted-foreground"
-      title={detail}
+    <button
+      type="button"
+      onClick={onOpen}
+      title={detail || t('jobs.title')}
+      className="flex cursor-pointer items-center gap-1.5 rounded-md px-1 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-item-hover hover:text-foreground"
     >
-      <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+      {running.length > 0 ? (
+        <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+      ) : (
+        <Terminal className="h-3 w-3 shrink-0" />
+      )}
       <span className="truncate">
-        {t('chat.jobs', { count: running.length })}
+        {running.length > 0
+          ? t('chat.jobs', { count: running.length })
+          : t('chat.jobsIdle')}
       </span>
-    </span>
+    </button>
   );
 }
 

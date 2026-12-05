@@ -170,7 +170,7 @@ impl Tool for JobKillTool {
         // The model asked for this stop, so its own result is the delivery:
         // no completion notice follows.
         ctx.jobs.discard_notice(id);
-        let requested = ctx.jobs.kill(id);
+        let requested = ctx.jobs.kill_with(id, "stopped by the model");
         let job = ctx.jobs.get(id).unwrap_or(summary);
         let reply = json!({
             "outcome": if requested { "cancellation-requested" } else { "already-finished" },

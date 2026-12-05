@@ -406,6 +406,11 @@ struct JobState {
     backgrounded: bool,
     /// Whether this completion has already been queued for the model.
     notified: bool,
+    /// Why someone asked the job to stop, when they said.
+    ///
+    /// Used as the terminal detail of a killed job so the completion notice can
+    /// say who stopped it rather than the producer's generic sentence.
+    stop: Option<String>,
 }
 
 impl JobEntry {
@@ -460,6 +465,7 @@ impl JobBoard {
                 detail: None,
                 backgrounded: false,
                 notified: false,
+                stop: None,
             }),
             output: JobOutput::new(self.inner.retained_bytes),
             cancel: CancellationToken::new(),
@@ -479,6 +485,41 @@ impl JobBoard {
         handle
     }
 
+    /// Puts a job this board did not start onto it, already settled.
+    ///
+    /// Used when a session is rebuilt: a job left running in a previous process
+    /// has no producer here, so it is reported as finished without one. The
+    /// completion is queued for the model exactly as a live one would be, and
+    /// the id is kept as it was so a model that remembers it reads the terminal
+    /// state instead of an unknown one.
+    pub fn restore(&self, kind: JobKind, label: impl Into<String>, id: JobId, end: JobEnd) {
+        let entry = Arc::new(JobEntry {
+            kind,
+            label: label.into(),
+            state: Mutex::new(JobState {
+                status: end.status(),
+                detail: end.detail().map(str::to_owned),
+                backgrounded: true,
+                // The notice below is the one delivery this job will get.
+                notified: true,
+                stop: None,
+            }),
+            output: JobOutput::new(self.inner.retained_bytes),
+            cancel: CancellationToken::new(),
+            settled: Notify::new(),
+        });
+        self.inner
+            .jobs
+            .lock()
+            .expect("jobs lock poisoned")
+            .insert(id, entry.clone());
+        // Ids handed out later must not collide with one already in the record.
+        self.inner
+            .next
+            .fetch_max(id.get().saturating_add(1), Ordering::Relaxed);
+        self.push_notice(entry.summary(id));
+    }
+
     /// Records the job's terminal state.
     ///
     /// The first report wins: a later one is ignored, so a cancellation racing
@@ -495,7 +536,13 @@ impl JobBoard {
                 return false;
             }
             state.status = end.status;
-            state.detail = end.detail;
+            // A stop that was asked for names the reason the job ended; the
+            // producer only knows it was cancelled, not who asked.
+            state.detail = if end.status == JobStatus::Killed {
+                state.stop.take().or(end.detail)
+            } else {
+                end.detail
+            };
             let notify = state.backgrounded && !state.notified;
             if notify {
                 state.notified = true;
@@ -605,17 +652,29 @@ impl JobBoard {
     /// reported through [`JobBoard::finish`] once its work actually stops.
     /// Returns whether a running job was asked.
     pub fn kill(&self, id: JobId) -> bool {
+        self.stop(id, None)
+    }
+
+    /// Asks a running job to stop, recording why for its completion.
+    ///
+    /// The reason becomes the job's terminal detail, so a completion notice can
+    /// say who stopped it. Returns whether a running job was asked.
+    pub fn kill_with(&self, id: JobId, reason: impl Into<String>) -> bool {
+        self.stop(id, Some(reason.into()))
+    }
+
+    fn stop(&self, id: JobId, reason: Option<String>) -> bool {
         let Some(entry) = self.entry(id) else {
             return false;
         };
-        if entry
-            .state
-            .lock()
-            .expect("job state lock poisoned")
-            .status
-            .is_terminal()
         {
-            return false;
+            let mut state = entry.state.lock().expect("job state lock poisoned");
+            if state.status.is_terminal() {
+                return false;
+            }
+            if reason.is_some() {
+                state.stop = reason;
+            }
         }
         entry.cancel.cancel();
         true
@@ -806,6 +865,56 @@ mod tests {
 
         assert!(board.finish(job.id, JobEnd::killed("signal: 9")));
         assert!(!board.kill(job.id));
+    }
+
+    #[test]
+    fn a_kill_reason_becomes_the_terminal_detail() {
+        let board = JobBoard::new();
+        let job = board.start(JobKind::Shell, "sleep 60");
+        assert!(board.mark_background(job.id));
+
+        assert!(board.kill_with(job.id, "stopped by the user"));
+        assert!(job.cancel.is_cancelled());
+        assert!(board.finish(job.id, JobEnd::killed("stopped")));
+
+        let summary = board.get(job.id).expect("the job is listed");
+        assert_eq!(summary.status, JobStatus::Killed);
+        assert_eq!(summary.detail.as_deref(), Some("stopped by the user"));
+
+        // A user-asked stop is still a completion: the model is told, unlike a
+        // job the model stopped itself.
+        let notices = board.take_notices();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].detail.as_deref(), Some("stopped by the user"));
+    }
+
+    #[test]
+    fn a_restored_job_reads_as_settled_and_queues_its_notice() {
+        let board = JobBoard::new();
+        let id: JobId = "job-7".parse().expect("a job id");
+        board.restore(
+            JobKind::Shell,
+            "npm test",
+            id,
+            JobEnd::killed("no longer available after restart"),
+        );
+
+        let summary = board.get(id).expect("the job is listed");
+        assert_eq!(summary.status, JobStatus::Killed);
+        assert_eq!(
+            summary.detail.as_deref(),
+            Some("no longer available after restart")
+        );
+        assert_eq!(board.running(), 0);
+
+        let notices = board.take_notices();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].id, id);
+
+        // A job started after the restore continues past the restored id.
+        let next = board.start(JobKind::Shell, "next");
+        assert_eq!(next.id.get(), 8);
+        board.finish(next.id, JobEnd::completed());
     }
 
     #[test]

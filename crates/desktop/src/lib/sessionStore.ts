@@ -31,6 +31,7 @@ import {
   deleteSession as requestDelete,
   forkSession as requestFork,
   initialize,
+  killJob as requestKillJob,
   listSessions,
   loadSession,
   newSession,
@@ -469,10 +470,10 @@ function applyUpdate(
 
   const turn = { ...found.turns[index] };
 
-  // A turn this update opens is the replay catching up with a reply that
-  // already listed its end, or a live turn whose end arrived before its
-  // updates, so it lands closed. A turn already open under the id keeps
-  // whatever it has: updates land in it live.
+  // A turn whose end the agent already reported — by the reply a replay came
+  // with, or by the status channel for one it started on its own — lands
+  // closed however its updates are ordered. Updates that arrive afterwards
+  // still fill it in; they just no longer describe a running turn.
   const announcedEnd = replayedEnd ?? liveEndOf(session, turnIdOf(params));
   if (announcedEnd !== undefined && turn.endReason === undefined) {
     turn.endReason = announcedEnd.endReason;
@@ -721,6 +722,9 @@ interface SessionState {
   removeFollowup: (index: number) => void;
   steerFollowup: (index: number) => void;
   stopTurn: () => void;
+  // Asks the agent to stop one of the active session's background jobs. The row
+  // shows a stopping state until the job's own settled event arrives.
+  stopJob: (jobId: string) => void;
   // Discards a finished turn's output and asks the model again in the same
   // place. The message the turn answered stays where it is, and the new answer
   // fills the same turn when it arrives.
@@ -1835,6 +1839,32 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       // A refusal here leaves the turn running, which the stop button still
       // offers to try again, so it is reported and not carried further.
       toast.error(t('turn.stopFailed'));
+    });
+  },
+
+  stopJob: (jobId) => {
+    const session = get().sessions.find((s) => s.id === get().activeId);
+    if (!session?.backendId) return;
+    // The row shows "stopping" from the click, not from the reply: the job can
+    // settle before the reply lands, and its own event is what moves it to its
+    // terminal state. Only a running row is touched in either direction, so a
+    // rejection that arrives after the job settled cannot disturb it.
+    const markStopping = (stopping: boolean) =>
+      set((s) => ({
+        sessions: s.sessions.map((sess) => {
+          if (sess.id !== session.id) return sess;
+          const jobs = sess.jobs?.map((job) =>
+            job.id === jobId && job.status === 'running'
+              ? { ...job, stopping }
+              : job,
+          );
+          return jobs ? { ...sess, jobs } : sess;
+        }),
+      }));
+    markStopping(true);
+    void requestKillJob(session.backendId, jobId).catch(() => {
+      markStopping(false);
+      toast.error(t('jobs.stopFailed'));
     });
   },
 

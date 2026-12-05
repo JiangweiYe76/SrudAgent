@@ -75,6 +75,44 @@ pub struct SteerResponse {
     pub meta: Option<Meta>,
 }
 
+/// Client -> agent: `_srud/unstable/job/kill`.
+///
+/// Asks a background job to stop. Only the cancellation is delivered here; the
+/// job's terminal state follows on the `job/updated` notification once its
+/// producer exits, and the model learns of it the same way as any completion.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobKillRequest {
+    /// The session that owns the job.
+    pub session_id: SessionId,
+    /// The id a shell result reported, such as `job-1`.
+    pub job_id: String,
+    /// The `_meta` property reserved by ACP for extensibility.
+    #[serde(default, rename = "_meta", skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Meta>,
+}
+
+/// What a [`JobKillRequest`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum JobKillOutcome {
+    /// The cancellation reached a job that was still running.
+    CancellationRequested,
+    /// The job had already reached a terminal state.
+    AlreadyFinished,
+}
+
+/// Response to [`JobKillRequest`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobKillResponse {
+    /// Whether the cancellation was delivered or the job had already ended.
+    pub outcome: JobKillOutcome,
+    /// The `_meta` property reserved by ACP for extensibility.
+    #[serde(default, rename = "_meta", skip_serializing_if = "Option::is_none")]
+    pub meta: Option<Meta>,
+}
+
 /// Client -> agent: `_srud/unstable/session/regenerate`.
 ///
 /// Discards the answer the last turn gave and asks the model again for a fresh

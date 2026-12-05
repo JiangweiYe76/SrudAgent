@@ -90,6 +90,9 @@ export const SRUD_SESSION_MCP_STATUS = '_srud/unstable/session/mcp_status';
 // The agent's notification for a background job starting, settling or leaving.
 export const SRUD_JOB_UPDATED = '_srud/unstable/job/updated';
 
+// The agent's request method for stopping a background job.
+export const SRUD_JOB_KILL = '_srud/unstable/job/kill';
+
 // The agent's notification that a turn it started on its own has ended. Such a
 // turn — one answering a background job — has no `session/prompt` reply to
 // close it with on the client.
@@ -465,6 +468,19 @@ export async function listSessions(): Promise<ListedSession[]> {
 // only signals the turn's cancellation token and returns straight away.
 export async function cancelTurn(sessionId: string): Promise<void> {
   await rpcRequest('session/cancel', { sessionId });
+}
+
+// Asks the agent to stop a background job. Only the cancellation is delivered;
+// the terminal state arrives on `_srud/unstable/job/updated` once the job's
+// producer exits, so a caller cannot treat this reply as the job having ended.
+export async function killJob(
+  sessionId: string,
+  jobId: string,
+): Promise<'cancellation-requested' | 'already-finished'> {
+  const result = await rpcRequest(SRUD_JOB_KILL, { sessionId, jobId });
+  return result.outcome === 'already-finished'
+    ? 'already-finished'
+    : 'cancellation-requested';
 }
 
 // An image the host read from a path the clipboard named, base64-encoded.

@@ -25,6 +25,7 @@
 //! | `_srud/unstable/session/fork` | branch a session at its current point   |
 //! | `_srud/unstable/session/steer` | inject input into an in-flight turn    |
 //! | `_srud/unstable/session/regenerate` | rerun the latest finished turn     |
+//! | `_srud/unstable/job/kill` | ask a background job to stop                 |
 //! | `_srud/unstable/skills/list` | list skills visible from a cwd          |
 //! | `_srud/unstable/skills/read` | read one skill's metadata and body       |
 //! | `_srud/unstable/provider/list` | list providers, with keys masked      |
@@ -280,10 +281,10 @@ impl Agent {
             // still start a job after the first pass.
             self.sessions.cancel_jobs();
 
-            // Every prompt holds a read guard for its whole turn, so a write
-            // that becomes available means none is left. Probing rather than
-            // awaiting the lock keeps the loop free to re-signal a turn that
-            // claims the session late.
+            // Every turn holds a read guard for its whole run — a prompt, or a
+            // wake the job watcher started — so a write that becomes available
+            // means none is left. Probing rather than awaiting the lock keeps
+            // the loop free to re-signal a turn that claims the session late.
             if self.prompt_gate.try_write().is_ok() && self.sessions.running_jobs() == 0 {
                 return true;
             }

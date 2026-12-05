@@ -165,7 +165,11 @@ const MAX_OUTPUT_BYTES: usize = 32 * 1024;
 /// How long a stopped command is given to exit before the call returns.
 const DEFAULT_KILL_GRACE: Duration = Duration::from_secs(2);
 
-/// The most jobs one session may keep running at once.
+/// The most background jobs a session may have running before a new
+/// `run_in_background` call is refused.
+///
+/// A command promoted by its own timeout is already running, so promotion is
+/// not refused on this count.
 const MAX_RUNNING_JOBS: usize = 10;
 
 /// What the model is told the tool does, for the shell it will run in.
@@ -580,16 +584,15 @@ where
     let mut reader = reader;
     let mut kept = Vec::new();
     let mut buffer = vec![0_u8; 8 * 1024];
+    // A read can end in the middle of a UTF-8 sequence. Those bytes wait for
+    // the rest of the character instead of becoming a replacement mark.
+    let mut pending = Vec::new();
     loop {
         match reader.read(&mut buffer).await {
             Ok(0) => break,
             Ok(read) => {
-                let text = String::from_utf8_lossy(&buffer[..read]);
-                if stderr {
-                    output.append_stderr(&text);
-                } else {
-                    output.append(&text);
-                }
+                pending.extend_from_slice(&buffer[..read]);
+                append_pending(&output, &mut pending, stderr);
                 if kept.len() < cap {
                     let take = (cap - kept.len()).min(read);
                     kept.extend_from_slice(&buffer[..take]);
@@ -600,7 +603,46 @@ where
             Err(_) => break,
         }
     }
+    if !pending.is_empty() {
+        append(&output, &String::from_utf8_lossy(&pending), stderr);
+    }
     kept
+}
+
+/// Appends the readable part of `pending`, keeping an incomplete character at
+/// its end for the next read.
+fn append_pending(output: &JobOutput, pending: &mut Vec<u8>, stderr: bool) {
+    match std::str::from_utf8(pending) {
+        Ok(text) => {
+            append(output, text, stderr);
+            pending.clear();
+        }
+        Err(err) => {
+            let valid = err.valid_up_to();
+            let text = std::str::from_utf8(&pending[..valid]).expect("a valid UTF-8 prefix");
+            append(output, text, stderr);
+            match err.error_len() {
+                // The tail is the start of a character the next read completes.
+                None => {
+                    pending.drain(..valid);
+                }
+                // Invalid bytes are replaced rather than held for a read that
+                // may never complete them.
+                Some(_) => {
+                    append(output, &String::from_utf8_lossy(&pending[valid..]), stderr);
+                    pending.clear();
+                }
+            }
+        }
+    }
+}
+
+fn append(output: &JobOutput, text: &str, stderr: bool) {
+    if stderr {
+        output.append_stderr(text);
+    } else {
+        output.append(text);
+    }
 }
 
 /// The last `limit` bytes of `text`, and whether anything was dropped.
@@ -868,6 +910,24 @@ mod tests {
         for job in held {
             context.jobs.finish(job.id, JobEnd::killed("test"));
         }
+    }
+
+    #[test]
+    fn a_character_split_across_reads_is_not_replaced() {
+        let context = ctx(&scratch("utf8-split"));
+        let job = context.jobs.start(JobKind::Shell, "printf");
+        let bytes = "你".as_bytes();
+
+        let mut pending = bytes[..1].to_vec();
+        append_pending(&job.output, &mut pending, false);
+        assert_eq!(pending.len(), 1, "the incomplete character waits");
+
+        pending.extend_from_slice(&bytes[1..]);
+        append_pending(&job.output, &mut pending, false);
+
+        assert!(pending.is_empty());
+        assert_eq!(job.output.read().text, "你");
+        context.jobs.finish(job.id, JobEnd::completed());
     }
 
     #[cfg(unix)]

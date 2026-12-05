@@ -92,6 +92,7 @@ impl Wake {
             let tools = tools_for(&self.sessions, &self.tools, &self.session_id);
             let sections = mcp_sections(&self.sessions, &self.session_id);
             let model = model_label(self.providers.as_ref(), &self.sessions, &self.session_id);
+            let before = session.state().len();
             let result = srud_core::turn::run_turn_with(
                 &session,
                 TurnInput::default(),
@@ -107,13 +108,20 @@ impl Wake {
                 &sink,
             )
             .await;
+            let recorded = session.state().len() > before;
             self.active_sinks
                 .lock()
                 .expect("active sinks lock poisoned")
                 .remove(&self.session_id);
 
             match result {
-                Ok(result) => self.announce(result.turn_id, result.reason, result.error),
+                // Nothing recorded means nothing reached the screen: an empty
+                // wake (the notice was taken by another turn) has no turn for a
+                // client to close.
+                Ok(result) if recorded => {
+                    self.announce(result.turn_id, result.reason, result.error)
+                }
+                Ok(_) => {}
                 // The session is run by someone else after all.
                 Err(srud_core::TurnError::Busy) => return,
                 // The log refused a record; another attempt would be refused the

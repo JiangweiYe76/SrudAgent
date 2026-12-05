@@ -46,6 +46,7 @@ function App() {
   const steerFollowup = useSessionStore((s) => s.steerFollowup);
   const removeFollowup = useSessionStore((s) => s.removeFollowup);
   const stopTurn = useSessionStore((s) => s.stopTurn);
+  const stopJob = useSessionStore((s) => s.stopJob);
   const regenerateTurn = useSessionStore((s) => s.regenerateTurn);
   const compactSession = useSessionStore((s) => s.compactSession);
   const setModel = useSessionStore((s) => s.setModel);
@@ -365,6 +366,7 @@ function App() {
           onSandboxModeSelect={chooseSandboxMode}
           mcpStatus={active?.mcpStatus}
           jobs={active?.jobs}
+          onStopJob={stopJob}
           onHeightChange={onComposerHeight}
           showScrollToBottom={!atBottom}
           onScrollToBottom={scrollToBottom}
