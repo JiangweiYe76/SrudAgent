@@ -72,7 +72,7 @@ pub struct ImagePart {
 }
 
 /// A single unit of user input.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct TurnInput {
     /// The user's text.
     pub text: String,

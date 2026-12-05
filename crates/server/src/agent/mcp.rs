@@ -141,9 +141,7 @@ impl Agent {
     /// none. Resolved per call so a turn that outlives a `session/load` keeps
     /// running on the set it started with.
     pub(super) fn tools_for(&self, id: &SessionId) -> Arc<ToolRegistry> {
-        self.sessions
-            .tools(id)
-            .unwrap_or_else(|| Arc::clone(&self.tools))
+        tools_for(&self.sessions, &self.tools, id)
     }
 
     /// What a session's servers say about themselves, as instruction blocks.
@@ -153,21 +151,38 @@ impl Agent {
     /// flat list would run them together. Empty when no server said anything —
     /// a heading with no server under it is text the model reads for nothing.
     pub(super) fn mcp_sections(&self, id: &SessionId) -> Vec<prompt::Section> {
-        let Some(mcp) = self.sessions.mcp(id) else {
-            return Vec::new();
-        };
-        let body = mcp
-            .instructions
-            .iter()
-            .filter(|server| !server.text.trim().is_empty())
-            .map(|server| format!("## {}\n\n{}", server.server, server.text.trim()))
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        if body.is_empty() {
-            return Vec::new();
-        }
-        vec![prompt::Section::new("MCP servers", body)]
+        mcp_sections(&self.sessions, id)
     }
+}
+
+/// The tools a session runs with, resolved without holding the agent.
+///
+/// Free for the same reason as [`super::model::resolve_client`]: a wake turn
+/// the job watcher starts needs the session's set without the agent.
+pub(super) fn tools_for(
+    sessions: &SessionManager,
+    fallback: &Arc<ToolRegistry>,
+    id: &SessionId,
+) -> Arc<ToolRegistry> {
+    sessions.tools(id).unwrap_or_else(|| Arc::clone(fallback))
+}
+
+/// The instruction blocks a session's MCP servers contribute.
+pub(super) fn mcp_sections(sessions: &SessionManager, id: &SessionId) -> Vec<prompt::Section> {
+    let Some(mcp) = sessions.mcp(id) else {
+        return Vec::new();
+    };
+    let body = mcp
+        .instructions
+        .iter()
+        .filter(|server| !server.text.trim().is_empty())
+        .map(|server| format!("## {}\n\n{}", server.server, server.text.trim()))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if body.is_empty() {
+        return Vec::new();
+    }
+    vec![prompt::Section::new("MCP servers", body)]
 }
 
 /// What one server contributed, or why it contributed nothing.

@@ -279,6 +279,7 @@ impl Agent {
                 opening: Some(opened.mark),
                 sections: &sections,
                 model: model.as_deref(),
+                wake: false,
             },
             client.as_ref(),
             tools.as_ref(),

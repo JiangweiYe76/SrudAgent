@@ -90,6 +90,11 @@ export const SRUD_SESSION_MCP_STATUS = '_srud/unstable/session/mcp_status';
 // The agent's notification for a background job starting, settling or leaving.
 export const SRUD_JOB_UPDATED = '_srud/unstable/job/updated';
 
+// The agent's notification that a turn it started on its own has ended. Such a
+// turn — one answering a background job — has no `session/prompt` reply to
+// close it with on the client.
+export const SRUD_TURN_ENDED = '_srud/unstable/turn/ended';
+
 // The agent's notification for a compaction. Like the MCP status it is a
 // session-level statement rather than a transcript item.
 export const SRUD_SESSION_COMPACTED = '_srud/unstable/session/compacted';

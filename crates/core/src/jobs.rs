@@ -545,6 +545,17 @@ impl JobBoard {
         true
     }
 
+    /// Returns whether a completion is waiting for the model.
+    #[must_use]
+    pub fn has_notices(&self) -> bool {
+        !self
+            .inner
+            .notices
+            .lock()
+            .expect("job notices lock poisoned")
+            .is_empty()
+    }
+
     /// Takes every completion notice waiting for the model.
     #[must_use]
     pub fn take_notices(&self) -> Vec<JobSummary> {

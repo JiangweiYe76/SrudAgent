@@ -53,6 +53,7 @@ import {
   SRUD_SESSION_COMPACTED,
   SRUD_SESSION_COMPACTION_DELTA,
   SRUD_SESSION_MCP_STATUS,
+  SRUD_TURN_ENDED,
   setSessionTitle,
   type Json,
 } from './acp';
@@ -469,18 +470,17 @@ function applyUpdate(
   const turn = { ...found.turns[index] };
 
   // A turn this update opens is the replay catching up with a reply that
-  // already listed its end, so it lands closed (see `replayTurnEnds`). A turn
-  // already open under the id keeps whatever it has: updates land in it live.
-  if (
-    found.opened &&
-    replayedEnd !== undefined &&
-    turn.endReason === undefined
-  ) {
-    turn.endReason = replayedEnd.endReason;
+  // already listed its end, or a live turn whose end arrived before its
+  // updates, so it lands closed. A turn already open under the id keeps
+  // whatever it has: updates land in it live.
+  const announcedEnd = replayedEnd ?? liveEndOf(session, turnIdOf(params));
+  if (announcedEnd !== undefined && turn.endReason === undefined) {
+    turn.endReason = announcedEnd.endReason;
     turn.endedAt = Date.now();
-    if (replayedEnd.error !== undefined) {
-      turn.error = { message: replayedEnd.error };
+    if (announcedEnd.error !== undefined) {
+      turn.error = { message: announcedEnd.error };
     }
+    forgetLiveEnd(session.backendId, announcedEnd.turnId);
   }
 
   if (kind === 'user_message_chunk') {
@@ -1010,6 +1010,44 @@ function applyJobUpdate(params: Json) {
   });
 }
 
+// Closes a turn the agent ended without a `session/prompt` reply.
+//
+// A completion turn the agent starts on its own has no request for the client to
+// await, so its end arrives on the status channel. When the turn is not on
+// screen yet the end is remembered instead; the update that opens it applies the
+// end on the way in, which keeps the order the two channels deliver them in from
+// mattering.
+function applyTurnEnded(params: Json) {
+  const backendId =
+    typeof params.sessionId === 'string' ? params.sessionId : '';
+  const turnId = typeof params.turnId === 'string' ? params.turnId : '';
+  if (!backendId || !turnId) return;
+  const stopReason =
+    typeof params.stopReason === 'string' ? params.stopReason : 'end_turn';
+  const error = typeof params.error === 'string' ? params.error : undefined;
+  const end: LoadedTurnEnd = {
+    turnId,
+    endReason: error !== undefined ? 'error' : mapStopReason(stopReason),
+    ...(error !== undefined ? { error } : {}),
+  };
+
+  const session = useSessionStore
+    .getState()
+    .sessions.find((s) => s.backendId === backendId);
+  const turn = session?.turns.find((t) => t.backendTurnId === turnId);
+  if (!session || !turn) {
+    rememberLiveTurnEnd(backendId, end);
+    return;
+  }
+  if (turn.endReason !== undefined) return;
+  closeTurn(
+    session.id,
+    turn.id,
+    end.endReason,
+    end.error !== undefined ? { message: end.error } : undefined,
+  );
+}
+
 function beginReopen(backendId: string) {
   replaying.add(backendId);
   useSessionStore.setState((s) => ({ reopeningCount: s.reopeningCount + 1 }));
@@ -1259,6 +1297,38 @@ function replayEndOf(
   return replayTurnEnds.get(session.backendId)?.get(turnId);
 }
 
+// Turn endings announced on the status channel rather than by a prompt reply.
+//
+// A turn the agent starts on its own — one answering a background job — has no
+// `session/prompt` promise to close it on the client, so the agent announces its
+// end separately. The status can arrive before the turn's first update, which
+// is what makes the turn on screen in the first place, so an end with no turn to
+// close is kept until that turn opens.
+const liveTurnEnds = new Map<string, Map<string, LoadedTurnEnd>>();
+
+function rememberLiveTurnEnd(backendId: string, end: LoadedTurnEnd) {
+  const ends = liveTurnEnds.get(backendId) ?? new Map<string, LoadedTurnEnd>();
+  ends.set(end.turnId, end);
+  liveTurnEnds.set(backendId, ends);
+}
+
+// How a live turn ended, when the agent has already said so.
+function liveEndOf(
+  session: Session,
+  turnId: string | null,
+): LoadedTurnEnd | undefined {
+  if (turnId === null || session.backendId === null) return undefined;
+  return liveTurnEnds.get(session.backendId)?.get(turnId);
+}
+
+function forgetLiveEnd(backendId: string | null, turnId: string) {
+  if (backendId === null) return;
+  const ends = liveTurnEnds.get(backendId);
+  if (!ends) return;
+  ends.delete(turnId);
+  if (ends.size === 0) liveTurnEnds.delete(backendId);
+}
+
 // A session is busy while its newest turn has not been closed. Cancellation is
 // cooperative, so the turn stays open until `session/prompt` resolves — the
 // stop button must stay enabled for that whole window.
@@ -1410,6 +1480,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           }
           if (method === SRUD_JOB_UPDATED) {
             applyJobUpdate(params);
+            return;
+          }
+          if (method === SRUD_TURN_ENDED) {
+            applyTurnEnded(params);
             return;
           }
           if (method === SRUD_SESSION_COMPACTION_DELTA) {

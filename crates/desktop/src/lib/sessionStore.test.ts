@@ -322,6 +322,25 @@ async function boot(
       },
     });
   };
+  // A turn the agent ended on its own, which has no prompt reply to close it.
+  const fireTurnEnded = (
+    params: Record<string, unknown>,
+    sessionId?: string,
+  ) => {
+    const id =
+      sessionId ??
+      useSessionStore
+        .getState()
+        .sessions.find((x) => x.id === useSessionStore.getState().activeId)
+        ?.backendId;
+    mocks.notifyCb?.({
+      payload: {
+        jsonrpc: '2.0',
+        method: '_srud/unstable/turn/ended',
+        params: { sessionId: id ?? 'S-unknown', ...params },
+      },
+    });
+  };
   const active = () => {
     const s = useSessionStore.getState();
     return s.sessions.find((x) => x.id === s.activeId) as Session;
@@ -379,6 +398,7 @@ async function boot(
     fire,
     fireStatus,
     fireJob,
+    fireTurnEnded,
     fireCompacted,
     fireCompactionDelta,
     active,
@@ -484,6 +504,93 @@ describe('sessionStore live path', () => {
       .getState()
       .sessions.find((s) => s.id === listed.id)!;
     expect(updated.jobs).toEqual([]);
+  });
+
+  it('a turn the agent ends on its own closes on its status', async () => {
+    const {
+      useSessionStore,
+      active,
+      fire,
+      fireTurnEnded,
+      prompt,
+      waitForBackend,
+    } = await boot();
+    const { isBusy } = await import('./sessionStore');
+    useSessionStore.getState().sendTurn('hi');
+    await waitForBackend();
+    fire(
+      {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'ok' },
+      },
+      { turnId: 'T1' },
+    );
+    prompt.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => {
+      expect(isBusy(active())).toBe(false);
+    });
+
+    // A completion turn has no prompt behind it: its updates open it, and the
+    // status is what closes it.
+    const block =
+      '<job-result>\n  <job id="job-1" kind="shell" status="completed">sleep 5 — exit code: 0</job>\n</job-result>';
+    fire(
+      {
+        sessionUpdate: 'user_message_chunk',
+        content: { type: 'text', text: block },
+      },
+      { turnId: 'T2' },
+    );
+    expect(active().turns).toHaveLength(2);
+    expect(isBusy(active())).toBe(true);
+
+    fireTurnEnded({ turnId: 'T2', stopReason: 'end_turn' });
+    expect(active().turns[1].endReason).toBe('completed');
+    expect(active().turns[1].contextBlocks).toEqual([
+      { kind: 'job', text: block },
+    ]);
+    expect(isBusy(active())).toBe(false);
+  });
+
+  it('an end that arrives before the turn closes it when it opens', async () => {
+    const {
+      useSessionStore,
+      active,
+      fire,
+      fireTurnEnded,
+      prompt,
+      waitForBackend,
+    } = await boot();
+    const { isBusy } = await import('./sessionStore');
+    useSessionStore.getState().sendTurn('hi');
+    await waitForBackend();
+    fire(
+      {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'ok' },
+      },
+      { turnId: 'T1' },
+    );
+    prompt.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => {
+      expect(isBusy(active())).toBe(false);
+    });
+
+    // The status channel and the update stream are separate, so the end can
+    // arrive first. It waits for the turn it names rather than being dropped.
+    fireTurnEnded({ turnId: 'T2', stopReason: 'end_turn' });
+    expect(active().turns).toHaveLength(1);
+
+    fire(
+      {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'job finished' },
+      },
+      { turnId: 'T2' },
+    );
+    expect(active().turns).toHaveLength(2);
+    expect(active().turns[1].endReason).toBe('completed');
+    expect(isBusy(active())).toBe(false);
   });
 
   it('an MCP status that arrives before session/new answers is kept', async () => {

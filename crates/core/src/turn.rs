@@ -517,6 +517,13 @@ pub struct TurnOptions<'a> {
     /// Written into the session's opening context block, and reported as a
     /// change on the first turn that runs under a different one.
     pub model: Option<&'a str>,
+    /// Whether this turn answers background job completions instead of a user
+    /// message.
+    ///
+    /// Such a turn has no input to record: what it answers is the completion
+    /// block the job board queued. A wake turn with no completion waiting
+    /// records nothing and drives no request.
+    pub wake: bool,
 }
 
 /// Runs one turn with the options the caller chooses.
@@ -536,6 +543,7 @@ pub async fn run_turn_with(
     let sections = options.sections;
     let opening = options.opening;
     let model = options.model;
+    let wake = options.wake;
 
     let guard = session.begin_turn().ok_or(TurnError::Busy)?;
     let cancel = guard.cancellation();
@@ -641,15 +649,38 @@ pub async fn run_turn_with(
     // Any failure here leaves a turn that opened in the log and never closed,
     // which every later reader would treat as unfinished — so the two openings are
     // handled together, and a failure in either closes the turn before reporting.
-    let opened = match opening {
-        Some(_) => reopen(&journal).await,
-        None => open(&journal, &input, &changes, model).await,
+    let opened = if wake {
+        open_wake(&journal, &changes).await
+    } else {
+        match opening {
+            Some(_) => reopen(&journal).await.map(|()| Opened::Answered),
+            None => open(&journal, &input, &changes, model)
+                .await
+                .map(|()| Opened::Answered),
+        }
     };
-    if let Err(err) = opened {
-        // Nothing was announced, so nothing is announced here either: the caller
-        // is told instead.
-        let _ = journal.end(TurnEndReason::Error, None).await;
-        return Err(TurnError::Unrecordable(err));
+    let opened = match opened {
+        Ok(opened) => opened,
+        Err(err) => {
+            // Nothing was announced, so nothing is announced here either: the caller
+            // is told instead.
+            let _ = journal.end(TurnEndReason::Error, None).await;
+            return Err(TurnError::Unrecordable(err));
+        }
+    };
+    // A wake turn another consumer already emptied has nothing to answer. It
+    // closes without a request rather than sending the model an inputless one.
+    if opened == Opened::Empty {
+        let _ = journal.end(TurnEndReason::Completed, None).await;
+        sink.emit(Event::TurnComplete {
+            turn_id,
+            reason: TurnEndReason::Completed,
+        });
+        return Ok(TurnResult {
+            turn_id,
+            reason: TurnEndReason::Completed,
+            error: None,
+        });
     }
 
     let failure = drive(&journal, client, tools, &cancel, &instruction, &sandbox).await;
@@ -680,6 +711,47 @@ async fn record_context(journal: &Journal<'_>, block: ResponseItem) -> Result<()
         content: text.to_owned(),
     });
     journal.record(None, block, event).await
+}
+
+/// What a turn's opening left to answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Opened {
+    /// The history gained something the model must answer.
+    Answered,
+    /// A wake turn found no completion waiting.
+    Empty,
+}
+
+/// A turn's opening when it answers background job completions.
+///
+/// There is no user input to record: the block the job board queued is the
+/// input. A change to what the settled instruction describes is still recorded
+/// ahead of it, so a skill or server that moved while the session was idle is
+/// reported on this turn rather than silently folded into the baseline.
+///
+/// The mark is taken after both blocks, so a re-answer keeps them and replaces
+/// only the reply.
+///
+/// # Errors
+///
+/// Fails if the log refuses any record.
+async fn open_wake(
+    journal: &Journal<'_>,
+    changes: &[prompt::ContextChange],
+) -> Result<Opened, RecordError> {
+    journal.open_turn().await?;
+    if !changes.is_empty() {
+        record_context(journal, context::update_item(changes)).await?;
+    }
+    let notices = journal.session().jobs().take_notices();
+    if notices.is_empty() {
+        return Ok(Opened::Empty);
+    }
+    record_context(journal, context::job_result_item(&notices)).await?;
+    journal
+        .session()
+        .note_opening(journal.session().state().len(), &TurnInput::default());
+    Ok(Opened::Answered)
 }
 
 /// A turn's opening: the record that starts it, then what the user said.

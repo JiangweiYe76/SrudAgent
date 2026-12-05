@@ -15,6 +15,13 @@ pub mod turn_end;
 /// set. Carries no conversation item, so it is not a `session/update`.
 pub const JOB_UPDATED: &str = "_srud/unstable/job/updated";
 
+/// Agent -> client: `_srud/unstable/turn/ended`.
+///
+/// Announces the end of a turn the agent started on its own — one answering a
+/// background job completion, which has no `session/prompt` reply to carry the
+/// stop reason. Carries no conversation item, so it is not a `session/update`.
+pub const TURN_ENDED: &str = "_srud/unstable/turn/ended";
+
 use serde::{Deserialize, Serialize};
 
 use crate::acp::SessionUpdate;

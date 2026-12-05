@@ -167,13 +167,11 @@ impl Tool for JobKillTool {
             return Ok(no_such_job(id));
         };
 
+        // The model asked for this stop, so its own result is the delivery:
+        // no completion notice follows.
+        ctx.jobs.discard_notice(id);
         let requested = ctx.jobs.kill(id);
         let job = ctx.jobs.get(id).unwrap_or(summary);
-        if job.status.is_terminal() {
-            // An already-finished job is delivered by this result, not by a
-            // later notice.
-            ctx.jobs.discard_notice(id);
-        }
         let reply = json!({
             "outcome": if requested { "cancellation-requested" } else { "already-finished" },
             "job": job,
@@ -257,6 +255,20 @@ mod tests {
         assert!(job.cancel.is_cancelled());
         let reply: serde_json::Value = serde_json::from_str(&outcome.output).expect("JSON");
         assert_eq!(reply["outcome"], "cancellation-requested");
+    }
+
+    #[tokio::test]
+    async fn killing_a_job_suppresses_its_completion_notice() {
+        let ctx = context();
+        let job = ctx.jobs.start(JobKind::Shell, "sleep 60");
+        assert!(ctx.jobs.mark_background(job.id));
+
+        let outcome = call(&JobKillTool, &ctx, &job.id.to_string()).await;
+        assert!(!outcome.is_error);
+        assert!(job.cancel.is_cancelled());
+
+        ctx.jobs.finish(job.id, JobEnd::killed("stopped"));
+        assert!(ctx.jobs.take_notices().is_empty());
     }
 
     #[tokio::test]

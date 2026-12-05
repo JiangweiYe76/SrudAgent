@@ -90,6 +90,7 @@ mod skills;
 #[cfg(test)]
 mod support;
 mod turn;
+mod wake;
 
 pub use methods::{MethodFuture, MethodHandler, MethodTable};
 
@@ -113,6 +114,7 @@ pub fn reply_err(id: RequestId, error: AcpError) -> RpcReply {
 /// The two halves belong together: the store says which providers exist and what
 /// they offer, and the factory builds a client for one of them. Neither is much
 /// use alone, and an agent has both or neither.
+#[derive(Clone)]
 pub struct ModelProviders {
     /// The configured providers, and the credentials behind them.
     pub store: Arc<ProviderStore>,
@@ -146,19 +148,20 @@ pub struct Agent {
     tool_policy: ToolPolicy,
     sessions: Arc<SessionManager>,
     hub: EventHub,
-    active_sinks: Mutex<HashMap<SessionId, TurnSink>>,
+    /// Shared with the job watcher, which can start a wake turn on its own.
+    active_sinks: Arc<Mutex<HashMap<SessionId, TurnSink>>>,
     /// Sessions whose job changes are already being forwarded to clients.
     watched_jobs: Mutex<HashSet<SessionId>>,
     initialized: AtomicBool,
     /// Set once the host has begun shutting down. New prompts and steers are
     /// refused from that point on, so a drain cannot be extended by new work.
-    shutting_down: AtomicBool,
+    shutting_down: Arc<AtomicBool>,
     /// Held for reading by every prompt; [`Agent::shutdown`] probes the write
     /// side to see whether any is left.
     ///
     /// The write side can be taken only once every in-flight prompt has left,
     /// so a successful probe means every turn has settled.
-    prompt_gate: tokio::sync::RwLock<()>,
+    prompt_gate: Arc<tokio::sync::RwLock<()>>,
     methods: MethodTable,
 }
 
@@ -219,11 +222,11 @@ impl Agent {
             tool_policy: ToolPolicy::default(),
             sessions: Arc::new(SessionManager::new()),
             hub: EventHub::new(),
-            active_sinks: Mutex::new(HashMap::new()),
+            active_sinks: Arc::new(Mutex::new(HashMap::new())),
             watched_jobs: Mutex::new(HashSet::new()),
             initialized: AtomicBool::new(false),
-            shutting_down: AtomicBool::new(false),
-            prompt_gate: tokio::sync::RwLock::new(()),
+            shutting_down: Arc::new(AtomicBool::new(false)),
+            prompt_gate: Arc::new(tokio::sync::RwLock::new(())),
             methods,
         }
     }
