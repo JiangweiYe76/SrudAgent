@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use srud_sandbox::SandboxLevel;
 
+use crate::jobs::JobBoard;
 use crate::types::{ImagePart, ResponseItem, Role, SessionId, TurnId, TurnInput};
 
 /// The recorded conversation.
@@ -213,6 +214,11 @@ pub struct Session {
     /// images beside it have no wire form to be read back from, and the text
     /// would have to be found by searching for the last user message.
     last_input: Mutex<Option<TurnInput>>,
+    /// Background work started by this session.
+    ///
+    /// Dropped with the session, which cancels whatever is still running: a job
+    /// belongs to the session that started it and does not outlive it.
+    jobs: JobBoard,
     /// Steered messages waiting for the next boundary of the active turn.
     ///
     /// Separate from history on purpose: they are not part of the conversation
@@ -271,6 +277,7 @@ impl Session {
             active_turn: Mutex::new(None),
             opening: Mutex::new(None),
             last_input: Mutex::new(None),
+            jobs: JobBoard::new(),
             steers: Mutex::new(Vec::new()),
             sandbox: Mutex::new(sandbox),
             next_turn: AtomicU32::new(1),
@@ -317,6 +324,7 @@ impl Session {
             active_turn: Mutex::new(None),
             opening,
             last_input,
+            jobs: JobBoard::new(),
             steers: Mutex::new(Vec::new()),
             sandbox: Mutex::new(SandboxLevel::default()),
             next_turn: AtomicU32::new(next_turn.0),
@@ -368,6 +376,12 @@ impl Session {
     #[must_use]
     pub fn cwd(&self) -> &Path {
         &self.cwd
+    }
+
+    /// Returns the background work started by this session.
+    #[must_use]
+    pub fn jobs(&self) -> &JobBoard {
+        &self.jobs
     }
 
     /// Locks and returns the state.
@@ -582,9 +596,16 @@ impl Drop for ActiveTurnGuard<'_> {
     }
 }
 
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.jobs.cancel_all();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jobs::JobKind;
 
     /// A session working in an arbitrary directory; these tests are about the
     /// turn slot, not about where the work happens.
@@ -597,6 +618,18 @@ mod tests {
         let session = session();
         assert!(session.state().is_empty());
         assert!(!session.is_busy());
+        assert!(session.jobs().list().is_empty());
+    }
+
+    #[test]
+    fn dropping_a_session_cancels_its_jobs() {
+        let job = {
+            let session = session();
+            let job = session.jobs().start(JobKind::Shell, "sleep 60");
+            assert!(!job.cancel.is_cancelled());
+            job
+        };
+        assert!(job.cancel.is_cancelled());
     }
 
     #[test]
