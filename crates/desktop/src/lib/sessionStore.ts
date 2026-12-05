@@ -210,11 +210,13 @@ function turnIdOf(params: Json): string | null {
 // them apart from something the user typed.
 const CONTEXT_OPEN = '<env-context>';
 const CONTEXT_UPDATE_OPEN = '<env-context-update>';
+const JOB_RESULT_OPEN = '<job-result>';
 
 // Which context block a user message is, when it is one.
 function contextKindOf(text: string): ContextBlock['kind'] | null {
   if (text.startsWith(CONTEXT_OPEN)) return 'context';
   if (text.startsWith(CONTEXT_UPDATE_OPEN)) return 'update';
+  if (text.startsWith(JOB_RESULT_OPEN)) return 'job';
   return null;
 }
 

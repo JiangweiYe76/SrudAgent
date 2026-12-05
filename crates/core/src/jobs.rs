@@ -557,6 +557,25 @@ impl JobBoard {
         )
     }
 
+    /// Drops a completion notice the caller has already delivered.
+    ///
+    /// Also marks the job notified, so a settlement racing this call cannot
+    /// queue a second notice after the caller has read the terminal state.
+    pub fn discard_notice(&self, id: JobId) {
+        if let Some(entry) = self.entry(id) {
+            entry
+                .state
+                .lock()
+                .expect("job state lock poisoned")
+                .notified = true;
+        }
+        self.inner
+            .notices
+            .lock()
+            .expect("job notices lock poisoned")
+            .retain(|notice| notice.id != id);
+    }
+
     fn push_notice(&self, notice: JobSummary) {
         self.inner
             .notices
@@ -994,5 +1013,28 @@ mod tests {
 
         assert!(board.finish(job.id, JobEnd::completed()));
         assert!(events.try_recv().is_err());
+    }
+
+    #[test]
+    fn discarding_a_notice_removes_it() {
+        let board = JobBoard::new();
+        let job = board.start(JobKind::Shell, "sleep 1");
+        assert!(board.mark_background(job.id));
+        assert!(board.finish(job.id, JobEnd::completed()));
+        assert_eq!(board.take_notices().len(), 1);
+
+        board.discard_notice(job.id);
+        assert!(board.take_notices().is_empty());
+    }
+
+    #[test]
+    fn discarding_before_settlement_suppresses_the_notice() {
+        let board = JobBoard::new();
+        let job = board.start(JobKind::Shell, "sleep 1");
+        assert!(board.mark_background(job.id));
+        board.discard_notice(job.id);
+
+        assert!(board.finish(job.id, JobEnd::completed()));
+        assert!(board.take_notices().is_empty());
     }
 }

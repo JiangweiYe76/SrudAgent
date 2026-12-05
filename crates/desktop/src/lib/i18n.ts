@@ -90,6 +90,8 @@ const en = {
 
   'context.title': 'Environment',
   'context.updateTitle': 'Environment update',
+  'context.jobTitle': 'Background job',
+  'context.jobFallback': 'Job',
   'context.workspace': 'Workspace',
   'context.model': 'Model',
   'context.time': 'Time',

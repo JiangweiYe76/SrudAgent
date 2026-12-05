@@ -170,8 +170,9 @@ export interface Attachment {
 // A block the agent wrote to describe the session rather than something the user
 // said: where and when the session runs, and what has changed since.
 export interface ContextBlock {
-  // The opening context, or a later change to what it described.
-  kind: 'context' | 'update';
+  // The opening context, a later change to what it described, or a background
+  // job that settled.
+  kind: 'context' | 'update' | 'job';
   // The block as the model reads it, tags included.
   text: string;
 }

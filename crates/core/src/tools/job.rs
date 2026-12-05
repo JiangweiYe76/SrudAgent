@@ -103,6 +103,12 @@ impl Tool for JobOutputTool {
             summary
         };
 
+        if summary.status.is_terminal() {
+            // The result below carries the completion, so the turn loop must not
+            // add a second copy as a context block.
+            ctx.jobs.discard_notice(id);
+        }
+
         let read = output.read();
         let output = clip_end(&read.text, MAX_READ_BYTES);
         let truncated = read.text.len() > output.len();
@@ -163,6 +169,11 @@ impl Tool for JobKillTool {
 
         let requested = ctx.jobs.kill(id);
         let job = ctx.jobs.get(id).unwrap_or(summary);
+        if job.status.is_terminal() {
+            // An already-finished job is delivered by this result, not by a
+            // later notice.
+            ctx.jobs.discard_notice(id);
+        }
         let reply = json!({
             "outcome": if requested { "cancellation-requested" } else { "already-finished" },
             "job": job,
@@ -268,6 +279,19 @@ mod tests {
         let reply: serde_json::Value = serde_json::from_str(&outcome.output).expect("JSON");
         assert_eq!(reply["job"]["status"], "completed");
         assert_eq!(reply["job"]["detail"], "exit code: 0");
+    }
+
+    #[tokio::test]
+    async fn reading_a_finished_job_consumes_its_notice() {
+        let ctx = context();
+        let job = ctx.jobs.start(JobKind::Shell, "sleep 1");
+        assert!(ctx.jobs.mark_background(job.id));
+        assert!(ctx.jobs.finish(job.id, JobEnd::completed()));
+
+        let outcome = call(&JobOutputTool, &ctx, &job.id.to_string()).await;
+        let reply: serde_json::Value = serde_json::from_str(&outcome.output).expect("JSON");
+        assert_eq!(reply["job"]["status"], "completed");
+        assert!(ctx.jobs.take_notices().is_empty());
     }
 
     #[tokio::test]
