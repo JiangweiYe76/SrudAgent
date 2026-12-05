@@ -1,0 +1,583 @@
+//! Background work that outlives the tool call that started it.
+//!
+//! A job belongs to the session whose board created it. The board mints the id,
+//! keeps the job's state and output, and hands the producer a cancellation
+//! token; the producer runs the work and reports the terminal state. Starting a
+//! turn, notifying a client, and recording the job in a session log belong to
+//! the layers that consume the board, not to this module.
+
+use std::collections::{HashMap, VecDeque};
+use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
+
+/// Output kept per job before the oldest bytes are dropped.
+const DEFAULT_RETAINED_BYTES: usize = 256 * 1024;
+
+/// Identifies one job within the board that started it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct JobId(u64);
+
+impl JobId {
+    /// The number behind the id.
+    #[must_use]
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for JobId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "job-{}", self.0)
+    }
+}
+
+/// What kind of work a job runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobKind {
+    /// A shell command.
+    Shell,
+}
+
+/// Where a job is in its lifecycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobStatus {
+    /// The producer is still running.
+    Running,
+    /// The producer finished successfully.
+    Completed,
+    /// The producer stopped because of an error.
+    Failed,
+    /// The producer stopped because someone cancelled it.
+    Killed,
+}
+
+impl JobStatus {
+    /// Whether this status ends the job's lifecycle.
+    #[must_use]
+    pub fn is_terminal(self) -> bool {
+        !matches!(self, Self::Running)
+    }
+}
+
+/// The terminal state a producer reports when its work ends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct JobEnd {
+    status: JobStatus,
+    detail: Option<String>,
+}
+
+impl JobEnd {
+    /// The work finished successfully.
+    #[must_use]
+    pub fn completed() -> Self {
+        Self {
+            status: JobStatus::Completed,
+            detail: None,
+        }
+    }
+
+    /// The work stopped because of an error.
+    #[must_use]
+    pub fn failed(detail: impl Into<String>) -> Self {
+        Self {
+            status: JobStatus::Failed,
+            detail: Some(detail.into()),
+        }
+    }
+
+    /// The work stopped because it was cancelled.
+    #[must_use]
+    pub fn killed(detail: impl Into<String>) -> Self {
+        Self {
+            status: JobStatus::Killed,
+            detail: Some(detail.into()),
+        }
+    }
+
+    /// Attaches the reason shown beside the status.
+    #[must_use]
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    /// The terminal status.
+    #[must_use]
+    pub fn status(&self) -> JobStatus {
+        self.status
+    }
+
+    /// The terminal reason, when the producer reported one.
+    #[must_use]
+    pub fn detail(&self) -> Option<&str> {
+        self.detail.as_deref()
+    }
+}
+
+/// What a producer receives when its job starts.
+#[derive(Debug, Clone)]
+pub struct JobHandle {
+    /// The job's id, used to finish or cancel it through the board.
+    pub id: JobId,
+    /// The buffer the producer appends its output to.
+    pub output: JobOutput,
+    /// Fires when the job is cancelled.
+    pub cancel: CancellationToken,
+}
+
+/// One job as a reader sees it, without the producer's resources.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobSummary {
+    /// Which job.
+    pub id: JobId,
+    /// What kind of work it runs.
+    pub kind: JobKind,
+    /// The one-line label supplied when it started.
+    pub label: String,
+    /// Its lifecycle state.
+    pub status: JobStatus,
+    /// The terminal reason, once the job ended.
+    pub detail: Option<String>,
+}
+
+/// One consuming read from a job's output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputRead {
+    /// Everything appended since the previous read, or the retained tail when
+    /// bytes were dropped before the reader got to them.
+    pub text: String,
+    /// Whether bytes the reader had not read were dropped before this read.
+    pub lossy: bool,
+}
+
+/// The output buffer shared by a job and its readers.
+#[derive(Debug, Clone)]
+pub struct JobOutput {
+    state: Arc<Mutex<OutputState>>,
+}
+
+#[derive(Debug)]
+struct OutputState {
+    chunks: VecDeque<Chunk>,
+    /// Total bytes ever appended.
+    total: u64,
+    /// Absolute offset the model has consumed up to.
+    cursor: u64,
+    /// Bytes currently retained across `chunks`.
+    retained: usize,
+    /// Upper bound on `retained`.
+    retain: usize,
+}
+
+#[derive(Debug)]
+struct Chunk {
+    /// Absolute offset of this chunk's first byte.
+    offset: u64,
+    text: String,
+}
+
+impl JobOutput {
+    fn new(retain: usize) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(OutputState {
+                chunks: VecDeque::new(),
+                total: 0,
+                cursor: 0,
+                retained: 0,
+                retain,
+            })),
+        }
+    }
+
+    /// Appends text produced by the job.
+    pub fn append(&self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let mut state = self.state.lock().expect("job output lock poisoned");
+        let offset = state.total;
+        state.total += text.len() as u64;
+        state.retained += text.len();
+        state.chunks.push_back(Chunk {
+            offset,
+            text: text.to_owned(),
+        });
+        while state.retained > state.retain {
+            let Some(front) = state.chunks.pop_front() else {
+                break;
+            };
+            state.retained -= front.text.len();
+        }
+    }
+
+    /// Takes everything appended since the previous read.
+    ///
+    /// The cursor advances to the end of the buffer. When bytes were dropped
+    /// before the cursor reached them, the read carries the retained tail and
+    /// reports `lossy` instead of failing.
+    #[must_use]
+    pub fn read(&self) -> OutputRead {
+        let mut state = self.state.lock().expect("job output lock poisoned");
+        let first = state
+            .chunks
+            .front()
+            .map_or(state.total, |chunk| chunk.offset);
+        let lossy = state.cursor < first;
+        let text = state
+            .chunks
+            .iter()
+            .filter(|chunk| chunk.offset + chunk.text.len() as u64 > state.cursor)
+            .map(|chunk| chunk.text.as_str())
+            .collect();
+        state.cursor = state.total;
+        OutputRead { text, lossy }
+    }
+
+    /// Returns at most `max_bytes` from the end without moving the cursor.
+    #[must_use]
+    pub fn tail(&self, max_bytes: usize) -> String {
+        let state = self.state.lock().expect("job output lock poisoned");
+        let text: String = state
+            .chunks
+            .iter()
+            .map(|chunk| chunk.text.as_str())
+            .collect();
+        if text.len() <= max_bytes {
+            return text;
+        }
+        let mut start = text.len() - max_bytes;
+        while !text.is_char_boundary(start) {
+            start += 1;
+        }
+        text[start..].to_owned()
+    }
+}
+
+/// The jobs started by one session.
+#[derive(Debug, Clone)]
+pub struct JobBoard {
+    inner: Arc<Inner>,
+}
+
+#[derive(Debug)]
+struct Inner {
+    next: AtomicU64,
+    retained_bytes: usize,
+    jobs: Mutex<HashMap<JobId, Arc<JobEntry>>>,
+}
+
+#[derive(Debug)]
+struct JobEntry {
+    kind: JobKind,
+    label: String,
+    state: Mutex<JobState>,
+    output: JobOutput,
+    cancel: CancellationToken,
+}
+
+#[derive(Debug)]
+struct JobState {
+    status: JobStatus,
+    detail: Option<String>,
+}
+
+impl JobEntry {
+    fn summary(&self, id: JobId) -> JobSummary {
+        let state = self.state.lock().expect("job state lock poisoned");
+        JobSummary {
+            id,
+            kind: self.kind,
+            label: self.label.clone(),
+            status: state.status,
+            detail: state.detail.clone(),
+        }
+    }
+}
+
+impl Default for JobBoard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl JobBoard {
+    /// A board retaining the default amount of output per job.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_retained_bytes(DEFAULT_RETAINED_BYTES)
+    }
+
+    /// A board retaining at most `retained_bytes` per job.
+    #[must_use]
+    pub fn with_retained_bytes(retained_bytes: usize) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                next: AtomicU64::new(1),
+                retained_bytes,
+                jobs: Mutex::new(HashMap::new()),
+            }),
+        }
+    }
+
+    /// Registers a job and hands the producer its handle.
+    pub fn start(&self, kind: JobKind, label: impl Into<String>) -> JobHandle {
+        let id = JobId(self.inner.next.fetch_add(1, Ordering::Relaxed));
+        let entry = Arc::new(JobEntry {
+            kind,
+            label: label.into(),
+            state: Mutex::new(JobState {
+                status: JobStatus::Running,
+                detail: None,
+            }),
+            output: JobOutput::new(self.inner.retained_bytes),
+            cancel: CancellationToken::new(),
+        });
+        let handle = JobHandle {
+            id,
+            output: entry.output.clone(),
+            cancel: entry.cancel.clone(),
+        };
+        self.inner
+            .jobs
+            .lock()
+            .expect("jobs lock poisoned")
+            .insert(id, entry);
+        handle
+    }
+
+    /// Records the job's terminal state.
+    ///
+    /// The first report wins: a later one is ignored, so a cancellation racing
+    /// a producer's own completion cannot rewrite the outcome. Returns whether
+    /// this call recorded the state.
+    pub fn finish(&self, id: JobId, end: JobEnd) -> bool {
+        let Some(entry) = self.entry(id) else {
+            return false;
+        };
+        let mut state = entry.state.lock().expect("job state lock poisoned");
+        if state.status.is_terminal() {
+            return false;
+        }
+        state.status = end.status;
+        state.detail = end.detail;
+        true
+    }
+
+    /// Asks a running job to stop.
+    ///
+    /// Only the producer's cancellation token fires; the terminal state is
+    /// reported through [`JobBoard::finish`] once its work actually stops.
+    /// Returns whether a running job was asked.
+    pub fn kill(&self, id: JobId) -> bool {
+        let Some(entry) = self.entry(id) else {
+            return false;
+        };
+        if entry
+            .state
+            .lock()
+            .expect("job state lock poisoned")
+            .status
+            .is_terminal()
+        {
+            return false;
+        }
+        entry.cancel.cancel();
+        true
+    }
+
+    /// Forgets a job and returns the projection it had.
+    ///
+    /// Used by callers whose job finished while they were still waiting, so a
+    /// job the model never saw an id for does not stay listed.
+    pub fn remove(&self, id: JobId) -> Option<JobSummary> {
+        let entry = self
+            .inner
+            .jobs
+            .lock()
+            .expect("jobs lock poisoned")
+            .remove(&id)?;
+        Some(entry.summary(id))
+    }
+
+    /// Returns one job's projection.
+    #[must_use]
+    pub fn get(&self, id: JobId) -> Option<JobSummary> {
+        self.entry(id).map(|entry| entry.summary(id))
+    }
+
+    /// Returns every job, oldest first.
+    #[must_use]
+    pub fn list(&self) -> Vec<JobSummary> {
+        let entries: Vec<(JobId, Arc<JobEntry>)> = {
+            let jobs = self.inner.jobs.lock().expect("jobs lock poisoned");
+            jobs.iter()
+                .map(|(id, entry)| (*id, entry.clone()))
+                .collect()
+        };
+        let mut summaries: Vec<JobSummary> = entries
+            .into_iter()
+            .map(|(id, entry)| entry.summary(id))
+            .collect();
+        summaries.sort_by_key(|summary| summary.id);
+        summaries
+    }
+
+    /// Returns the buffer a job's output is appended to.
+    #[must_use]
+    pub fn output(&self, id: JobId) -> Option<JobOutput> {
+        self.entry(id).map(|entry| entry.output.clone())
+    }
+
+    /// Asks every job on the board to stop.
+    pub fn cancel_all(&self) {
+        let entries: Vec<Arc<JobEntry>> = {
+            let jobs = self.inner.jobs.lock().expect("jobs lock poisoned");
+            jobs.values().cloned().collect()
+        };
+        for entry in entries {
+            entry.cancel.cancel();
+        }
+    }
+
+    fn entry(&self, id: JobId) -> Option<Arc<JobEntry>> {
+        self.inner
+            .jobs
+            .lock()
+            .expect("jobs lock poisoned")
+            .get(&id)
+            .cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_increase_and_list_oldest_first() {
+        let board = JobBoard::new();
+        let first = board.start(JobKind::Shell, "first");
+        let second = board.start(JobKind::Shell, "second");
+
+        assert_eq!(first.id.get(), 1);
+        assert_eq!(second.id.get(), 2);
+        assert_eq!(
+            board.list(),
+            vec![
+                JobSummary {
+                    id: first.id,
+                    kind: JobKind::Shell,
+                    label: "first".into(),
+                    status: JobStatus::Running,
+                    detail: None,
+                },
+                JobSummary {
+                    id: second.id,
+                    kind: JobKind::Shell,
+                    label: "second".into(),
+                    status: JobStatus::Running,
+                    detail: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn the_first_terminal_report_wins() {
+        let board = JobBoard::new();
+        let job = board.start(JobKind::Shell, "sleep 60");
+
+        assert!(board.finish(job.id, JobEnd::completed().with_detail("exit code: 0")));
+        assert!(!board.finish(job.id, JobEnd::failed("late failure")));
+
+        let summary = board.get(job.id).expect("the job is listed");
+        assert_eq!(summary.status, JobStatus::Completed);
+        assert_eq!(summary.detail.as_deref(), Some("exit code: 0"));
+    }
+
+    #[test]
+    fn killing_fires_the_producer_token() {
+        let board = JobBoard::new();
+        let job = board.start(JobKind::Shell, "sleep 60");
+
+        assert!(!job.cancel.is_cancelled());
+        assert!(board.kill(job.id));
+        assert!(job.cancel.is_cancelled());
+        assert_eq!(
+            board.get(job.id).expect("the job is listed").status,
+            JobStatus::Running,
+            "the producer still reports the terminal state"
+        );
+
+        assert!(board.finish(job.id, JobEnd::killed("signal: 9")));
+        assert!(!board.kill(job.id));
+    }
+
+    #[test]
+    fn removing_a_job_takes_it_out_of_the_board() {
+        let board = JobBoard::new();
+        let job = board.start(JobKind::Shell, "ls");
+        board.finish(job.id, JobEnd::completed());
+
+        let removed = board.remove(job.id).expect("the job was listed");
+        assert_eq!(removed.status, JobStatus::Completed);
+        assert!(board.get(job.id).is_none());
+        assert!(board.list().is_empty());
+    }
+
+    #[test]
+    fn a_read_advances_the_cursor_and_tail_does_not() {
+        let board = JobBoard::new();
+        let job = board.start(JobKind::Shell, "printf");
+        job.output.append("hello");
+
+        assert_eq!(job.output.tail(3), "llo");
+        assert_eq!(
+            job.output.read(),
+            OutputRead {
+                text: "hello".into(),
+                lossy: false,
+            }
+        );
+        assert_eq!(
+            job.output.read(),
+            OutputRead {
+                text: String::new(),
+                lossy: false,
+            }
+        );
+
+        job.output.append(" world");
+        assert_eq!(job.output.read().text, " world");
+    }
+
+    #[test]
+    fn dropped_bytes_make_the_next_read_lossy() {
+        let board = JobBoard::with_retained_bytes(2);
+        let job = board.start(JobKind::Shell, "printf");
+
+        job.output.append("abc");
+        let read = job.output.read();
+        assert!(read.lossy);
+        assert_eq!(read.text, "");
+    }
+
+    #[test]
+    fn cancelling_the_board_stops_every_job() {
+        let board = JobBoard::new();
+        let first = board.start(JobKind::Shell, "one");
+        let second = board.start(JobKind::Shell, "two");
+
+        board.cancel_all();
+
+        assert!(first.cancel.is_cancelled());
+        assert!(second.cancel.is_cancelled());
+    }
+}
