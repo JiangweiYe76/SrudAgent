@@ -307,6 +307,21 @@ async function boot(
       },
     });
   };
+  const fireJob = (params: Record<string, unknown>, sessionId?: string) => {
+    const id =
+      sessionId ??
+      useSessionStore
+        .getState()
+        .sessions.find((x) => x.id === useSessionStore.getState().activeId)
+        ?.backendId;
+    mocks.notifyCb?.({
+      payload: {
+        jsonrpc: '2.0',
+        method: '_srud/unstable/job/updated',
+        params: { sessionId: id ?? 'S-unknown', ...params },
+      },
+    });
+  };
   const active = () => {
     const s = useSessionStore.getState();
     return s.sessions.find((x) => x.id === s.activeId) as Session;
@@ -363,6 +378,7 @@ async function boot(
     deleteGate: del,
     fire,
     fireStatus,
+    fireJob,
     fireCompacted,
     fireCompactionDelta,
     active,
@@ -413,6 +429,61 @@ describe('sessionStore live path', () => {
       state: 'failed',
       servers: [{ name: 'context7', state: 'failed', error: 'boom' }],
     });
+  });
+
+  it('a background job lands on the session it names', async () => {
+    const { useSessionStore, fireJob } = await boot({
+      listed: [{ sessionId: 'S1', cwd: '/tmp', title: 'Listed' }],
+    });
+    const listed = useSessionStore
+      .getState()
+      .sessions.find((s) => s.backendId === 'S1')!;
+
+    fireJob(
+      {
+        event: 'started',
+        job: {
+          id: 'job-1',
+          kind: 'shell',
+          label: 'sleep 60',
+          status: 'running',
+        },
+      },
+      'S1',
+    );
+    let updated = useSessionStore
+      .getState()
+      .sessions.find((s) => s.id === listed.id)!;
+    expect(updated.jobs).toEqual([
+      { id: 'job-1', kind: 'shell', label: 'sleep 60', status: 'running' },
+    ]);
+
+    fireJob(
+      {
+        event: 'settled',
+        job: {
+          id: 'job-1',
+          kind: 'shell',
+          label: 'sleep 60',
+          status: 'completed',
+          detail: 'exit code: 0',
+        },
+      },
+      'S1',
+    );
+    updated = useSessionStore
+      .getState()
+      .sessions.find((s) => s.id === listed.id)!;
+    expect(updated.jobs?.[0]).toMatchObject({
+      status: 'completed',
+      detail: 'exit code: 0',
+    });
+
+    fireJob({ event: 'removed', jobId: 'job-1' }, 'S1');
+    updated = useSessionStore
+      .getState()
+      .sessions.find((s) => s.id === listed.id)!;
+    expect(updated.jobs).toEqual([]);
   });
 
   it('an MCP status that arrives before session/new answers is kept', async () => {

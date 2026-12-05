@@ -87,6 +87,9 @@ export const SESSION_NOT_FOUND = -32001;
 // `session/update`: it carries no transcript item and is never numbered.
 export const SRUD_SESSION_MCP_STATUS = '_srud/unstable/session/mcp_status';
 
+// The agent's notification for a background job starting, settling or leaving.
+export const SRUD_JOB_UPDATED = '_srud/unstable/job/updated';
+
 // The agent's notification for a compaction. Like the MCP status it is a
 // session-level statement rather than a transcript item.
 export const SRUD_SESSION_COMPACTED = '_srud/unstable/session/compacted';

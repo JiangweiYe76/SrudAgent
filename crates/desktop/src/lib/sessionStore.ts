@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { toast } from 'sonner';
 import type {
   Attachment,
+  BackgroundJob,
   ContextBlock,
   McpStatus,
   ModelOptions,
@@ -48,6 +49,7 @@ import {
   sendPrompt,
   steerTurn as requestSteer,
   SESSION_NOT_FOUND,
+  SRUD_JOB_UPDATED,
   SRUD_SESSION_COMPACTED,
   SRUD_SESSION_COMPACTION_DELTA,
   SRUD_SESSION_MCP_STATUS,
@@ -952,6 +954,60 @@ function applyMcpStatus(params: Json) {
   }));
 }
 
+function parseJob(value: Json | undefined): BackgroundJob | null {
+  if (!value) return null;
+  const status = value.status;
+  if (
+    status !== 'running' &&
+    status !== 'completed' &&
+    status !== 'failed' &&
+    status !== 'killed'
+  )
+    return null;
+  return {
+    id: String(value.id ?? ''),
+    kind: String(value.kind ?? ''),
+    label: String(value.label ?? ''),
+    status,
+    ...(typeof value.detail === 'string' ? { detail: value.detail } : {}),
+  };
+}
+
+function applyJobUpdate(params: Json) {
+  const backendId =
+    typeof params.sessionId === 'string' ? params.sessionId : '';
+  if (!backendId) return;
+  const event = typeof params.event === 'string' ? params.event : '';
+  const job = parseJob(params.job as Json | undefined);
+  const removed = typeof params.jobId === 'string' ? params.jobId : null;
+
+  useSessionStore.setState((s) => {
+    let changed = false;
+    const sessions = s.sessions.map((session) => {
+      if (session.backendId !== backendId) return session;
+      const jobs = session.jobs ?? [];
+      if (event === 'removed') {
+        if (removed === null) return session;
+        const next = jobs.filter((entry) => entry.id !== removed);
+        if (next.length === jobs.length) return session;
+        changed = true;
+        return { ...session, jobs: next };
+      }
+      if (!job) return session;
+      const index = jobs.findIndex((entry) => entry.id === job.id);
+      changed = true;
+      return {
+        ...session,
+        jobs:
+          index === -1
+            ? [...jobs, job].slice(-20)
+            : jobs.map((entry) => (entry.id === job.id ? job : entry)),
+      };
+    });
+    return changed ? { sessions } : s;
+  });
+}
+
 function beginReopen(backendId: string) {
   replaying.add(backendId);
   useSessionStore.setState((s) => ({ reopeningCount: s.reopeningCount + 1 }));
@@ -1348,6 +1404,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         onNotify((method, params) => {
           if (method === SRUD_SESSION_MCP_STATUS) {
             applyMcpStatus(params);
+            return;
+          }
+          if (method === SRUD_JOB_UPDATED) {
+            applyJobUpdate(params);
             return;
           }
           if (method === SRUD_SESSION_COMPACTION_DELTA) {

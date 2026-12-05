@@ -364,6 +364,7 @@ function App() {
           sandboxMode={sandboxMode}
           onSandboxModeSelect={chooseSandboxMode}
           mcpStatus={active?.mcpStatus}
+          jobs={active?.jobs}
           onHeightChange={onComposerHeight}
           showScrollToBottom={!atBottom}
           onScrollToBottom={scrollToBottom}

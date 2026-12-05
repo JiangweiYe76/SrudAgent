@@ -19,6 +19,7 @@ import { isTauri, readClipboard, readImageFile } from '@/lib/acp';
 import { imageSrc } from '@/lib/images';
 import type {
   Attachment,
+  BackgroundJob,
   McpStatus,
   SandboxModeOptions,
   UsageState,
@@ -71,6 +72,8 @@ interface ChatInputProps {
   onSandboxModeSelect?: (mode: string) => void;
   // How far the session's MCP servers got, once the agent reports it.
   mcpStatus?: McpStatus;
+  // Background jobs the agent reported for this session.
+  jobs?: BackgroundJob[];
   // Reports the composer's height, so the conversation can keep enough room
   // under its last message: the box floats over the list, and queued messages
   // make it taller than any fixed padding allows for.
@@ -106,6 +109,7 @@ export const ChatInput = memo(function ChatInput({
   sandboxMode,
   onSandboxModeSelect,
   mcpStatus,
+  jobs,
   onHeightChange,
   showScrollToBottom = false,
   onScrollToBottom,
@@ -456,6 +460,7 @@ export const ChatInput = memo(function ChatInput({
             onSelect={onSandboxModeSelect}
           />
           <McpStatusIndicator status={mcpStatus} />
+          <JobStatusIndicator jobs={jobs} />
         </div>
         <div className="flex items-center gap-1.5">
           {usage && (
@@ -683,6 +688,27 @@ function McpStatusIndicator({ status }: { status?: McpStatus }) {
       <TriangleAlert className="h-3 w-3 shrink-0" />
       <span className="truncate">
         {partial ? t('mcpStatus.partial') : t('mcpStatus.failed')}
+      </span>
+    </span>
+  );
+}
+
+// Background jobs still running, beside the MCP state.
+//
+// Completed jobs are not listed: their result has already entered the
+// conversation as a notice, and a count that only grows says nothing useful.
+function JobStatusIndicator({ jobs }: { jobs?: BackgroundJob[] }) {
+  const running = (jobs ?? []).filter((job) => job.status === 'running');
+  if (running.length === 0) return null;
+  const detail = running.map((job) => `${job.label} (${job.kind})`).join('\n');
+  return (
+    <span
+      className="flex items-center gap-1.5 px-1 text-[11px] text-muted-foreground"
+      title={detail}
+    >
+      <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+      <span className="truncate">
+        {t('chat.jobs', { count: running.length })}
       </span>
     </span>
   );

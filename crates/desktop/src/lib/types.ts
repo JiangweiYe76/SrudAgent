@@ -249,6 +249,15 @@ export interface McpStatus {
   servers: McpServerStatus[];
 }
 
+/** One background job as the session reports it. */
+export interface BackgroundJob {
+  id: string;
+  kind: string;
+  label: string;
+  status: 'running' | 'completed' | 'failed' | 'killed';
+  detail?: string;
+}
+
 export interface Session {
   id: string;
   // The backend session id, once the session exists on the agent. Null until
@@ -281,6 +290,8 @@ export interface Session {
   // The MCP servers this session runs with, and how far their connections got.
   // Absent until the agent reports them.
   mcpStatus?: McpStatus;
+  // Background jobs the agent reported for this session, newest last.
+  jobs?: BackgroundJob[];
   turns: Turn[];
   // Token usage, once a step has reported any. Absent for a session whose
   // model has no configured window — the agent sends nothing to show.

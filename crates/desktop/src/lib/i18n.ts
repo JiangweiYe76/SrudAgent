@@ -359,6 +359,7 @@ const en = {
   'chat.scrollToBottom': 'Scroll to bottom',
   'chat.steer': 'Steer',
   'chat.stop': 'Stop',
+  'chat.jobs': '{count} background job(s)',
   'chat.context': 'Context: {pct}% ({used} / {size} tokens)',
   'chat.image.remove': 'Remove image',
   'chat.image.preview': 'Image preview',
