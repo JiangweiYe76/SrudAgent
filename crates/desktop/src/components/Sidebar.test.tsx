@@ -64,7 +64,9 @@ function render(
 /** The session rows, in order. */
 function rows(): HTMLButtonElement[] {
   return Array.from(
-    container.querySelectorAll<HTMLButtonElement>('nav > div > button'),
+    container.querySelectorAll<HTMLButtonElement>(
+      'nav > div > div > div > button',
+    ),
   );
 }
 
@@ -198,13 +200,13 @@ describe('Sidebar workspaces', () => {
     ]);
 
     const headings = Array.from(
-      container.querySelectorAll('nav > div > div'),
+      container.querySelectorAll('nav > div > div:first-child'),
     ).map((element) => element.textContent);
     expect(headings).toEqual(['Default workspace', 'alpha']);
 
     // Both sessions that work in the directory share its group.
     expect(
-      container.querySelectorAll('nav > div:nth-child(2) > button'),
+      container.querySelectorAll('nav > div:nth-child(2) > div > div > button'),
     ).toHaveLength(2);
   });
 
@@ -222,10 +224,10 @@ describe('Sidebar workspaces', () => {
     ]);
 
     const headings = Array.from(
-      container.querySelectorAll('nav > div > div'),
+      container.querySelectorAll('nav > div > div:first-child'),
     ).map((element) => element.textContent);
     expect(headings).toEqual(['Default workspace']);
-    expect(container.querySelectorAll('nav > div > button')).toHaveLength(2);
+    expect(rows()).toHaveLength(2);
   });
 
   it('orders groups by name so a new session cannot move one', () => {
@@ -246,7 +248,7 @@ describe('Sidebar workspaces', () => {
     render([fresh, beta, alpha]);
 
     const headings = Array.from(
-      container.querySelectorAll('nav > div > div'),
+      container.querySelectorAll('nav > div > div:first-child'),
     ).map((element) => element.textContent);
     expect(headings).toEqual(['alpha', 'beta']);
   });
@@ -270,6 +272,33 @@ describe('Sidebar workspaces', () => {
     expect(add).not.toBeNull();
     act(() => add!.click());
     expect(picked).toBe('/work/alpha');
+  });
+
+  it('folds a workspace shut and opens it again', () => {
+    mount();
+    render([
+      { ...session('s1'), cwd: '/work/alpha' },
+      { ...session('s2'), cwd: '/work/alpha' },
+    ]);
+    expect(rows()).toHaveLength(2);
+
+    const fold = container.querySelector<HTMLButtonElement>(
+      '[title="Collapse workspace"]',
+    );
+    expect(fold).not.toBeNull();
+    expect(fold!.getAttribute('aria-expanded')).toBe('true');
+    expect(container.querySelector('nav [inert]')).toBeNull();
+
+    act(() => fold!.click());
+    expect(fold!.getAttribute('aria-expanded')).toBe('false');
+    // Rows stay mounted for the height animation but leave the tab order.
+    const content = container.querySelector('nav [inert]');
+    expect(content).not.toBeNull();
+    expect(content!.getAttribute('aria-hidden')).toBe('true');
+
+    act(() => fold!.click());
+    expect(fold!.getAttribute('aria-expanded')).toBe('true');
+    expect(container.querySelector('nav [inert]')).toBeNull();
   });
 });
 

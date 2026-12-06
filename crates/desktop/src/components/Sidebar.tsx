@@ -1,5 +1,6 @@
 import { memo, useMemo, useState } from 'react';
 import {
+  ChevronRight,
   FolderOpen,
   GitFork,
   Loader2,
@@ -313,6 +314,18 @@ export const Sidebar = memo(function Sidebar({
   const deletingSet = useMemo(() => new Set(deletingIds), [deletingIds]);
   const unreadSet = useMemo(() => new Set(unreadIds), [unreadIds]);
   const groups = useMemo(() => workspaceGroups(sessions), [sessions]);
+  // Groups the reader folded shut, by workspace path. Kept in memory only: a
+  // restart brings every group back open.
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+
+  const toggleGroup = (path: string) => {
+    setCollapsed((current) => {
+      const next = new Set(current);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  };
 
   return (
     <aside className="flex w-[260px] shrink-0 flex-col border-r border-border bg-muted">
@@ -345,43 +358,77 @@ export const Sidebar = memo(function Sidebar({
       </div>
       <TooltipProvider delayDuration={400}>
         <nav className="flex flex-1 flex-col gap-2 overflow-y-auto p-2">
-          {groups.map((group) => (
-            <div key={group.path} className="flex flex-col gap-0.5">
-              <div className="group flex items-center gap-1.5 rounded-lg px-3 py-2 text-[13px] text-muted-foreground transition-colors hover:bg-item-hover">
-                <FolderOpen className="h-3.5 w-3.5 shrink-0" />
-                <span className="min-w-0 flex-1 truncate">{group.label}</span>
-                <button
-                  title={t('sidebar.newSessionHere')}
-                  aria-label={t('sidebar.newSessionHere')}
-                  onClick={() => onNewInWorkspace(group.path)}
-                  className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md opacity-0 transition-colors group-hover:opacity-100 hover:bg-item-hover hover:text-foreground focus-visible:opacity-100"
+          {groups.map((group) => {
+            const folded = collapsed.has(group.path);
+            return (
+              <div key={group.path} className="flex flex-col gap-0.5">
+                <div className="group flex items-center gap-1 rounded-lg py-1 pr-2 text-[13px] text-muted-foreground transition-colors hover:bg-item-hover">
+                  <button
+                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-left transition-colors hover:text-foreground"
+                    onClick={() => toggleGroup(group.path)}
+                    aria-expanded={!folded}
+                    title={
+                      folded
+                        ? t('sidebar.expandWorkspace')
+                        : t('sidebar.collapseWorkspace')
+                    }
+                  >
+                    <ChevronRight
+                      className={`h-3.5 w-3.5 shrink-0 transition-transform motion-reduce:transition-none ${
+                        folded ? '' : 'rotate-90'
+                      }`}
+                    />
+                    <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+                    <span className="min-w-0 flex-1 truncate">
+                      {group.label}
+                    </span>
+                  </button>
+                  <button
+                    title={t('sidebar.newSessionHere')}
+                    aria-label={t('sidebar.newSessionHere')}
+                    onClick={() => onNewInWorkspace(group.path)}
+                    className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md opacity-0 transition-colors group-hover:opacity-100 hover:bg-item-hover hover:text-foreground focus-visible:opacity-100"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                {/* The rows stay mounted so the row height can animate; `inert`
+                    keeps a folded group's rows out of the tab order. */}
+                <div
+                  className={`grid transition-[grid-template-rows] duration-200 ease-out motion-reduce:transition-none ${
+                    folded ? 'grid-rows-[0fr]' : 'grid-rows-[1fr]'
+                  }`}
+                  aria-hidden={folded || undefined}
+                  inert={folded}
                 >
-                  <Plus className="h-3.5 w-3.5" />
-                </button>
+                  <div className="flex min-h-0 flex-col gap-0.5 overflow-hidden">
+                    {group.sessions.map((s) => {
+                      const deleting = deletingSet.has(s.id);
+                      // Streaming outranks unread: a session that is still replying has
+                      // nothing finished to catch up on yet.
+                      const streaming = !deleting && isBusy(s);
+                      const unread =
+                        !deleting && !streaming && unreadSet.has(s.id);
+                      return (
+                        <SessionRow
+                          key={s.id}
+                          session={s}
+                          active={s.id === activeId}
+                          deleting={deleting}
+                          streaming={streaming}
+                          unread={unread}
+                          onSelect={onSelect}
+                          onFork={onFork}
+                          onRequestRename={setRenamingId}
+                          onRequestDelete={setDeletingId}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
-              {group.sessions.map((s) => {
-                const deleting = deletingSet.has(s.id);
-                // Streaming outranks unread: a session that is still replying has
-                // nothing finished to catch up on yet.
-                const streaming = !deleting && isBusy(s);
-                const unread = !deleting && !streaming && unreadSet.has(s.id);
-                return (
-                  <SessionRow
-                    key={s.id}
-                    session={s}
-                    active={s.id === activeId}
-                    deleting={deleting}
-                    streaming={streaming}
-                    unread={unread}
-                    onSelect={onSelect}
-                    onFork={onFork}
-                    onRequestRename={setRenamingId}
-                    onRequestDelete={setDeletingId}
-                  />
-                );
-              })}
-            </div>
-          ))}
+            );
+          })}
         </nav>
       </TooltipProvider>
 
