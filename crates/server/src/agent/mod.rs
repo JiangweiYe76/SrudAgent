@@ -38,6 +38,10 @@
 //! | `_srud/unstable/mcp/import` | add or replace several at once           |
 //! | `_srud/unstable/mcp/tools` | list what one server declares             |
 //!
+//! `session/cancel` is a JSON-RPC notification in ACP. It is accepted through
+//! [`Agent::handle_notification`]; the request form is also accepted for
+//! callers that send it as a request.
+//!
 //! Everything else — `authenticate` and the remaining `_srud/unstable/*`
 //! extensions — answers `METHOD_NOT_FOUND`, matching what the advertised
 //! capabilities promise.
@@ -65,7 +69,7 @@ use serde_json::Value;
 use srud_core::client::ModelClient;
 use srud_core::session::Session;
 use srud_core::tools::{ToolPolicy, ToolRegistry};
-use srud_protocol::acp::methods::INITIALIZE;
+use srud_protocol::acp::methods::{INITIALIZE, SESSION_CANCEL};
 use srud_protocol::acp::{
     AcpError, Implementation, InitializeRequest, InitializeResponse, JsonRpcMessage,
     MaybeUndefined, Notification, ProtocolVersion, Request, RequestId, Response, SessionId,
@@ -331,6 +335,21 @@ impl Agent {
         match outcome {
             Ok(result) => reply_ok(id, result),
             Err(error) => reply_err(id, error),
+        }
+    }
+
+    /// Handles one JSON-RPC notification from the client.
+    ///
+    /// Notifications never produce a reply, so an unknown method or params that
+    /// cannot be parsed are ignored rather than reported.
+    pub async fn handle_notification(&self, notification: JsonRpcMessage<Notification<Value>>) {
+        if !self.initialized.load(Ordering::Acquire) {
+            return;
+        }
+        let notification = notification.into_inner();
+        if notification.method.as_ref() == SESSION_CANCEL {
+            let params = notification.params.unwrap_or(Value::Null);
+            let _ = self.handle_cancel(params);
         }
     }
 

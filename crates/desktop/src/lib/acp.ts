@@ -142,6 +142,18 @@ export async function rpcRequest(method: string, params: Json): Promise<Json> {
   return (reply.result ?? {}) as Json;
 }
 
+// Sends a JSON-RPC notification. Notifications have no reply; the agent
+// answers whatever they affect on the original request instead.
+export async function sendNotification(
+  method: string,
+  params: Json,
+): Promise<void> {
+  await ensureListening();
+  await invoke('rpc_client_notify', {
+    payload: { jsonrpc: '2.0', method, params },
+  });
+}
+
 export async function initialize(): Promise<Json> {
   return rpcRequest('initialize', {
     protocolVersion: 1,
@@ -463,11 +475,11 @@ export async function listSessions(): Promise<ListedSession[]> {
   });
 }
 
-// Asks the agent to interrupt the session's active turn. The in-flight
-// `session/prompt` is what resolves, with `stopReason: "cancelled"`; this call
-// only signals the turn's cancellation token and returns straight away.
+// Asks the agent to interrupt the session's active turn. `session/cancel` is a
+// notification: it has no reply of its own, and the in-flight `session/prompt`
+// is what resolves, with `stopReason: "cancelled"`.
 export async function cancelTurn(sessionId: string): Promise<void> {
-  await rpcRequest('session/cancel', { sessionId });
+  await sendNotification('session/cancel', { sessionId });
 }
 
 // Asks the agent to stop a background job. Only the cancellation is delivered;

@@ -1,8 +1,9 @@
 //! Tauri shell: hosts the ACP agent in-process and bridges it to the webview
 //! over the command/event protocol defined by `srud_protocol::transport::tauri`.
 //!
-//! The webview sends JSON-RPC requests through `rpc_request`; every agent
-//! notification is forwarded on the `rpc_notify` event.
+//! The webview sends JSON-RPC requests through `rpc_request` and client
+//! notifications through `rpc_client_notify`; every agent notification is
+//! forwarded on the `rpc_notify` event.
 //!
 //! # Where the model comes from
 //!
@@ -27,7 +28,9 @@ use srud_protocol::acp::{
     AcpError, JsonRpcMessage, Notification, RequestId, Response, SessionNotification,
 };
 use srud_protocol::error::{INTERNAL_ERROR, INVALID_PARAMS};
-use srud_protocol::transport::tauri::{NotifyBody, RpcNotify, RpcRequest, RPC_NOTIFY_EVENT};
+use srud_protocol::transport::tauri::{
+    NotifyBody, RpcClientNotification, RpcNotify, RpcRequest, RPC_NOTIFY_EVENT,
+};
 use srud_server::{
     config, load_tool_policy, standard_tools, Agent, McpStore, Model, ModelFactory, ModelProviders,
     Provider, ProviderError, ProviderStore, RpcReply,
@@ -373,6 +376,19 @@ async fn rpc_request(
     Ok(state.0.handle(payload).await)
 }
 
+/// Handles one JSON-RPC notification from the webview.
+///
+/// Notifications get no JSON-RPC reply, so protocol failures are dropped; the
+/// Tauri `Result` only reports transport failures.
+#[tauri::command]
+async fn rpc_client_notify(
+    state: State<'_, AgentState>,
+    payload: RpcClientNotification,
+) -> Result<(), String> {
+    state.0.handle_notification(payload).await;
+    Ok(())
+}
+
 /// An image read from disk, base64-encoded for the prompt.
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -630,6 +646,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             rpc_request,
+            rpc_client_notify,
             read_image_file,
             read_clipboard
         ])
