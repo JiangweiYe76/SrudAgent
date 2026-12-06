@@ -174,6 +174,13 @@ pub(super) fn request(method: &str, params: Value) -> RpcRequest {
     })
 }
 
+pub(super) fn notification(method: &str, params: Value) -> JsonRpcMessage<Notification<Value>> {
+    JsonRpcMessage::wrap(Notification {
+        method: method.into(),
+        params: Some(params),
+    })
+}
+
 pub(super) async fn initialize(agent: &Agent) {
     let reply = agent
         .handle(request(

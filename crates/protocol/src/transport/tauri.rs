@@ -1,18 +1,21 @@
 //! Tauri IPC transport — the path the desktop client uses.
 //!
 //! The webview and the Rust main process speak JSON-RPC 2.0 through exactly
-//! three Tauri commands. This module defines the **payload types** those
+//! four Tauri commands. This module defines the **payload types** those
 //! commands carry; dispatch lives in the server crate.
 //!
-//! | Command        | Direction       | Payload                         |
-//! |----------------|-----------------|---------------------------------|
-//! | `rpc_request`  | client → agent  | a JSON-RPC request              |
-//! | `rpc_notify`   | agent → client  | a notification *or* reverse request (distinguished by `id`) |
-//! | `rpc_respond`  | client → agent  | a JSON-RPC response             |
+//! | Command             | Direction       | Payload                         |
+//! |---------------------|-----------------|---------------------------------|
+//! | `rpc_request`       | client → agent  | a JSON-RPC request              |
+//! | `rpc_client_notify` | client → agent  | a JSON-RPC notification         |
+//! | `rpc_notify`        | agent → client  | a notification *or* reverse request (distinguished by `id`) |
+//! | `rpc_respond`       | client → agent  | a JSON-RPC response             |
 //!
 //! `rpc_notify` carries both `session/update` notifications (no `id`) and
 //! agent-initiated requests like `session/request_permission` (with `id`,
 //! awaiting `rpc_respond`) — matching JSON-RPC 2.0 itself, no extra fields.
+//! `rpc_client_notify` is its client→agent counterpart for notifications such
+//! as `session/cancel`.
 //!
 //! # Connection lifecycle
 //!
@@ -31,6 +34,9 @@ use crate::acp::{JsonRpcMessage, RequestId};
 /// Command name: client → agent request. The webview `invoke`s this and the
 /// returned promise resolves to the JSON-RPC response.
 pub const RPC_REQUEST_COMMAND: &str = "rpc_request";
+/// Command name: client → agent notification. The webview `invoke`s this and
+/// gets no JSON-RPC reply.
+pub const RPC_CLIENT_NOTIFY_COMMAND: &str = "rpc_client_notify";
 /// Event name: agent → client notification or reverse request. The webview
 /// `listen`s to this.
 pub const RPC_NOTIFY_EVENT: &str = "rpc_notify";
@@ -42,6 +48,13 @@ pub const RPC_RESPOND_COMMAND: &str = "rpc_respond";
 /// `JsonRpcMessage<Request<...>>` serialises to
 /// `{jsonrpc:"2.0", id, method, params}`.
 pub type RpcRequest = JsonRpcMessage<crate::acp::Request<serde_json::Value>>;
+
+/// Payload of the `rpc_client_notify` command: a JSON-RPC notification
+/// envelope.
+///
+/// `JsonRpcMessage<Notification<...>>` serialises to
+/// `{jsonrpc:"2.0", method, params}` — no `id`, and no reply.
+pub type RpcClientNotification = JsonRpcMessage<crate::acp::Notification<serde_json::Value>>;
 
 /// Payload of the `rpc_notify` event.
 ///
@@ -124,6 +137,17 @@ mod tests {
         });
         let msg: RpcNotify = serde_json::from_value(value).unwrap();
         assert!(matches!(msg.inner(), NotifyBody::Request(req) if req.id == RequestId::Number(7)));
+    }
+
+    #[test]
+    fn client_notification_has_no_id() {
+        let value = json!({
+            "jsonrpc": "2.0",
+            "method": "session/cancel",
+            "params": { "sessionId": "s" }
+        });
+        let msg: RpcClientNotification = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&msg).unwrap(), value);
     }
 
     #[test]

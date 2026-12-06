@@ -495,6 +495,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cancel_notification_makes_prompt_return_cancelled() {
+        let model = stalling(vec![ModelEvent::TextDelta {
+            delta: "partial".into(),
+        }]);
+        let agent = Arc::new(agent(model));
+        initialize(&agent).await;
+        let session_id = new_session(&agent).await;
+
+        let prompt_agent = Arc::clone(&agent);
+        let prompt_session = session_id.clone();
+        let prompt = tokio::spawn(async move {
+            prompt_agent
+                .handle(request(
+                    SESSION_PROMPT,
+                    json!({
+                        "sessionId": prompt_session.0.as_ref(),
+                        "prompt": [{ "type": "text", "text": "go" }]
+                    }),
+                ))
+                .await
+        });
+
+        // Give the turn a moment to claim the slot and emit its first delta.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        agent
+            .handle_notification(notification(
+                SESSION_CANCEL,
+                json!({ "sessionId": session_id.0.as_ref() }),
+            ))
+            .await;
+
+        let result = result_of(prompt.await.unwrap());
+        assert_eq!(result["stopReason"], json!("cancelled"));
+    }
+
+    #[tokio::test]
     async fn shutdown_cancels_background_jobs() {
         let agent = agent(stalling(vec![ModelEvent::TextDelta {
             delta: "partial".into(),

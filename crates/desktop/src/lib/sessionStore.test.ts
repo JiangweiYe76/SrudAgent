@@ -150,6 +150,12 @@ async function boot(
   let created = 0;
   let loads = 0;
   mocks.invoke = async (cmd, args) => {
+    if (cmd === 'rpc_client_notify') {
+      const payload = args!.payload as { method: string; params: unknown };
+      calls.push(payload.method);
+      requested.push({ method: payload.method, params: payload.params });
+      return;
+    }
     if (cmd === 'rpc_request') {
       const payload = args!.payload as {
         method: string;
