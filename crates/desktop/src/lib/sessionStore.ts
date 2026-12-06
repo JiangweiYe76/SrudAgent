@@ -3,19 +3,14 @@ import { toast } from 'sonner';
 import type {
   Attachment,
   BackgroundJob,
-  ContextBlock,
   McpStatus,
   ModelOptions,
   SandboxModeOptions,
   Session,
-  Step,
   ThinkingOptions,
-  ToolCall,
-  ToolDiff,
   Turn,
   TurnEndReason,
   TurnError,
-  UsageState,
 } from './types';
 import { DEFAULT_SANDBOX_MODE } from './types';
 import { t } from './i18n';
@@ -36,7 +31,6 @@ import {
   loadSession,
   newSession,
   onNotify,
-  parseSessionOptions,
   readSessionOptions,
   setSessionModel,
   setSessionMode,
@@ -58,627 +52,31 @@ import {
   setSessionTitle,
   type Json,
 } from './acp';
+import { uid } from './session/ids';
+import { mapStopReason, seqOf } from './session/parse';
+import {
+  applyUpdate,
+  rememberLiveTurnEnd,
+  rememberReplayTurnEnds,
+  withoutOutput,
+} from './session/update';
+import {
+  beginReopen,
+  endReopen,
+  enqueueUpdate,
+  flushPendingReplayUpdates,
+  forgetRepairCount,
+  forgetRepairPending,
+  forgetSeq,
+  isReplaying,
+  recordSeq,
+  replayTurns,
+  requestRepair,
+  takeRepairPending,
+  trackSeq,
+} from './session/replay';
 
-let idCounter = 1000;
-const uid = (prefix: string) => `${prefix}${idCounter++}`;
-
-// ACP stop reasons mapped onto the UI's turn-end vocabulary.
-function mapStopReason(reason: string): TurnEndReason {
-  if (reason === 'cancelled') return 'interrupted';
-  if (reason === 'blocked') return 'blocked';
-  return 'completed';
-}
-
-function textOf(block: unknown): string | null {
-  const b = block as Json | undefined;
-  if (b && b.type === 'text' && typeof b.text === 'string') return b.text;
-  return null;
-}
-
-function imageOf(block: unknown): Attachment | null {
-  const b = block as Json | undefined;
-  if (
-    b &&
-    b.type === 'image' &&
-    typeof b.data === 'string' &&
-    typeof b.mimeType === 'string'
-  ) {
-    return { id: uid('img'), mime: b.mimeType, data: b.data };
-  }
-  return null;
-}
-
-// The result text of a tool_call_update: content blocks first, raw output
-// as a fallback.
-function resultOf(update: Json): string {
-  const items = update.content as Json[] | undefined;
-  if (Array.isArray(items)) {
-    const text = items
-      .map((item) => textOf(item) ?? textOf(item?.content))
-      .filter((s): s is string => s !== null)
-      .join('\n');
-    if (text) return text;
-  }
-  return update.rawOutput === undefined ? '' : JSON.stringify(update.rawOutput);
-}
-
-// The file changes a tool call reports from its content blocks.
-//
-// Returns null when the update carries no content collection at all: ACP
-// updates replace collections rather than extend them, so absent means "leave
-// what is there" while an empty list means "the call reports no changes".
-function diffsOf(update: Json): ToolDiff[] | null {
-  const items = update.content as Json[] | undefined;
-  if (!Array.isArray(items)) return null;
-  return items
-    .filter((item) => (item as Json | undefined)?.type === 'diff')
-    .map((item) => {
-      const block = item as Json;
-      return {
-        path: String(block.path ?? ''),
-        oldText: typeof block.oldText === 'string' ? block.oldText : null,
-        newText: String(block.newText ?? ''),
-      };
-    });
-}
-
-// Whether a tool call is still being written out by the model.
-//
-// ACP's `pending` is documented as a call whose input is streaming, and it is the
-// default, so an agent that leaves it unset is saying the same thing by saying
-// nothing — which is what SrudAgent's own announcement does.
-//
-// An unset status is read as pending only when there is no input either. A call
-// that arrived whole without a status has plainly stopped waiting for its
-// arguments, and treating it as pending would put the waiting mark over a
-// complete one.
-function isPending(update: Json): boolean {
-  const status = update.status;
-  if (status === 'pending') return true;
-  if (status !== undefined) return false;
-  return update.rawInput === undefined;
-}
-
-// The parts of a call a `tool_call` update describes.
-//
-// A call arrives as an announcement with a name and no input, and the input comes
-// later — either as an update or, from a replayed log, in the same update. Which
-// is why `args` is empty rather than absent for one that has none yet.
-function toolCallFields(update: Json, id: string): ToolCall {
-  const name = String(update.name ?? update.title ?? 'tool');
-  const call: ToolCall = {
-    id,
-    name,
-    title: typeof update.title === 'string' ? update.title : name,
-    args: update.rawInput === undefined ? '' : JSON.stringify(update.rawInput),
-    pending: isPending(update),
-  };
-  // Set only when the update carries content, so a call described further by a
-  // content-less update keeps the diffs it already reported.
-  const diffs = diffsOf(update);
-  if (diffs) call.diffs = diffs;
-  return call;
-}
-
-// The call with this id, wherever it is among the steps.
-function findCall(steps: Step[], id: string): ToolCall | undefined {
-  for (const step of steps) {
-    const call = step.toolCalls.find((c) => c.id === id);
-    if (call) return call;
-  }
-  return undefined;
-}
-
-/**
- * The step the agent numbered, creating it when this update is its first.
- */
-function stepFor(steps: Step[], index: number): Step {
-  const found = steps.find((step) => step.backendStep === index);
-  if (found) return found;
-  const created: Step = {
-    id: uid('st'),
-    backendStep: index,
-    assistantText: '',
-    toolCalls: [],
-  };
-  steps.push(created);
-  return created;
-}
-
-// The `_meta.srud` an update carries, if any.
-function srudMeta(params: Json): Json {
-  const meta = params._meta as Json | undefined;
-  return (meta?.srud as Json | undefined) ?? meta ?? {};
-}
-
-/**
- * The step an update belongs to, when the agent numbers its steps.
- */
-function stepIndexOf(params: Json): number | null {
-  const step = srudMeta(params).stepIndex;
-  return typeof step === 'number' && Number.isInteger(step) && step > 0
-    ? step
-    : null;
-}
-
-// The turn an update belongs to, when it says.
-function turnIdOf(params: Json): string | null {
-  const id = srudMeta(params).turnId;
-  return typeof id === 'string' ? id : null;
-}
-
-// The tags the agent opens one of its own context blocks with. They arrive as
-// user messages because that is what they are in history; the tag is what tells
-// them apart from something the user typed.
-const CONTEXT_OPEN = '<env-context>';
-const CONTEXT_UPDATE_OPEN = '<env-context-update>';
-const JOB_RESULT_OPEN = '<job-result>';
-
-// Which context block a user message is, when it is one.
-function contextKindOf(text: string): ContextBlock['kind'] | null {
-  if (text.startsWith(CONTEXT_OPEN)) return 'context';
-  if (text.startsWith(CONTEXT_UPDATE_OPEN)) return 'update';
-  if (text.startsWith(JOB_RESULT_OPEN)) return 'job';
-  return null;
-}
-
-// The number an update was assigned in its session's stream, when the agent
-// numbers it. Absent means the agent does not number updates, and then nothing
-// can be said about what was missed.
-function seqOf(params: Json): number | null {
-  const seq = srudMeta(params).seq;
-  return typeof seq === 'number' && Number.isInteger(seq) && seq > 0
-    ? seq
-    : null;
-}
-
-// The turn an update says was discarded, when it says so. A discard rides on an
-// otherwise empty `session_info_update`, because ACP has no update that takes a
-// turn back.
-function discardedTurn(params: Json): string | null {
-  const id = srudMeta(params).turnDiscarded;
-  return typeof id === 'string' ? id : null;
-}
-
-// The turn a replacement is waiting for: the newest turn this client opened and
-// the agent has not named yet. A replacement reuses the turn it replaces, so
-// that turn is unnamed and empty for the length of the request, and the first
-// update of the answer names it from there.
-function replacingTurn(turns: Turn[]): number {
-  const at = unclaimedTurn(turns);
-  if (at < 0) return -1;
-  return turns[at].steps.length === 0 ? at : -1;
-}
-
-// Finds the turn an update belongs to, and opens one when there is none.
-//
-// The agent's turn id is the authority: every update names the turn it is part
-// of, so a client can place an update without having been there when the turn
-// opened — which is all it takes for a replay to land in the turns it belongs
-// to. Live, `sendTurn` opened the turn before the request went out and the first
-// update's id is adopted into it, so both paths end up with the same shape. A
-// replay has no such turn, so one is opened with its text still empty for the
-// user message to fill.
-function locateTurn(
-  turns: Turn[],
-  turnId: string | null,
-): { turns: Turn[]; index: number; opened: boolean } | null {
-  const named =
-    turnId === null ? -1 : turns.findIndex((tt) => tt.backendTurnId === turnId);
-  if (named >= 0) return { turns, index: named, opened: false };
-
-  // The answer a replacement is waiting for, named by the agent's first update
-  // of the turn it is running in place of the one that was taken back.
-  if (turnId !== null) {
-    const replacing = replacingTurn(turns);
-    if (replacing >= 0) {
-      const next = [...turns];
-      next[replacing] = { ...next[replacing], backendTurnId: turnId };
-      return { turns: next, index: replacing, opened: false };
-    }
-  }
-
-  // The turn this client opened, before the agent has named it. An update that
-  // names no turn at all lands there too.
-  const unclaimed = unclaimedTurn(turns);
-  if (unclaimed >= 0) {
-    const next = [...turns];
-    next[unclaimed] = {
-      ...next[unclaimed],
-      backendTurnId: turnId ?? undefined,
-    };
-    return { turns: next, index: unclaimed, opened: false };
-  }
-
-  if (turnId === null) return null;
-  const fresh: Turn = {
-    id: uid('t'),
-    userInput: '',
-    steps: [],
-    backendTurnId: turnId,
-    createdAt: Date.now(),
-  };
-  return { turns: [...turns, fresh], index: turns.length, opened: true };
-}
-
-// The newest turn the agent has not named yet, or -1. Backwards because the turn
-// a client opened is its newest one, while every older turn was named by the
-// update that opened it.
-function unclaimedTurn(turns: Turn[]): number {
-  for (let i = turns.length - 1; i >= 0; i -= 1) {
-    if (turns[i].backendTurnId === undefined) return i;
-  }
-  return -1;
-}
-
-// What a turn holds that survives its output being discarded: the message it
-// answered and the images sent with it. Those are the entries the agent keeps
-// when it takes the answer back, so the client keeps them on screen while
-// everything the answer added goes. A steer recorded inside the turn goes with
-// the answer: the replacement starts from the message the turn opened with.
-function withoutOutput(turn: Turn): Turn {
-  return {
-    id: turn.id,
-    userInput: turn.userInput,
-    images: turn.images,
-    backendTurnId: turn.backendTurnId,
-    steps: [],
-    createdAt: turn.createdAt,
-  };
-}
-
-// Applies one `session/update` notification to the session it names.
-//
-// `replaying` marks the updates a `session/load` hands over: they carry a
-// conversation from the past, so they must not restamp the session as though
-// it had just been active.
-function applyUpdate(
-  session: Session,
-  params: Json,
-  replaying: boolean,
-): Session | null {
-  const update = params.update as Json | undefined;
-  if (!update) return null;
-  const kind = String(update.sessionUpdate ?? '');
-
-  // A replayed update that straggles in after the reply is still history: the
-  // reply already listed the end of the turn it names.
-  const replayedEnd = replayEndOf(session, turnIdOf(params));
-  const historical = replaying || replayedEnd !== undefined;
-
-  // A discard is read before the update it rides on, because that update is a
-  // `session_info_update` with no title, and the title branch below would
-  // otherwise take it for a session renamed to nothing.
-  const discarded = discardedTurn(params);
-  if (discarded !== null) {
-    // Live, the turn being replaced is the one holding the reply — it gave up
-    // its name when the request went out, and the answer it held is what the
-    // discard takes. A replay has no such turn and finds it by the id the
-    // discard names.
-    const waiting = replacingTurn(session.turns);
-    const at =
-      waiting >= 0
-        ? waiting
-        : session.turns.findIndex((tt) => tt.backendTurnId === discarded);
-    if (at < 0) return null;
-    const next = [...session.turns];
-    next[at] = withoutOutput(next[at]);
-    return {
-      ...session,
-      turns: next,
-      updatedAt: historical ? session.updatedAt : Date.now(),
-    };
-  }
-
-  // A title change is session-level, not turn-level, so it applies whether or
-  // not a turn is open — the first prompt names the session before any output.
-  if (kind === 'session_info_update') {
-    const title = typeof update.title === 'string' ? update.title : null;
-    return {
-      ...session,
-      title,
-      updatedAt: historical ? session.updatedAt : Date.now(),
-    };
-  }
-
-  // A usage report is session-level too: it describes the context the session
-  // is working in, not one turn's output, and it applies whether or not a turn
-  // is open. The stable fields give the newest occupancy; the `_meta.srud.usage`
-  // breakdown adds up across reports for the cache hit rate.
-  if (kind === 'usage_update') {
-    const used = Number(update.used);
-    const size = Number(update.size);
-    if (!Number.isFinite(used) || !Number.isFinite(size)) return null;
-    const breakdown = srudMeta(params).usage as Json | undefined;
-    // A count the breakdown leaves out reads as zero: providers report
-    // differently, and a missing field means "not reported", not "unknown".
-    const step = (field: string) =>
-      typeof breakdown?.[field] === 'number' ? breakdown[field] : 0;
-    const total = (field: keyof UsageState) =>
-      (session.usage?.[field] ?? 0) + step(field);
-    // The step's two spans, when it reported both: one without the other cannot
-    // say how long either half took.
-    const timing = srudMeta(params).timing as Json | undefined;
-    const firstTokenMs =
-      typeof timing?.firstTokenMs === 'number' ? timing.firstTokenMs : null;
-    const decodeMs =
-      typeof timing?.decodeMs === 'number' ? timing.decodeMs : null;
-    const timed = firstTokenMs !== null && decodeMs !== null;
-    return {
-      ...session,
-      usage: {
-        used,
-        size,
-        inputTokens: total('inputTokens'),
-        outputTokens: total('outputTokens'),
-        cachedInputTokens: total('cachedInputTokens'),
-        cacheWriteInputTokens: total('cacheWriteInputTokens'),
-        reasoningOutputTokens: total('reasoningOutputTokens'),
-        timedSteps: (session.usage?.timedSteps ?? 0) + (timed ? 1 : 0),
-        firstTokenMs: (session.usage?.firstTokenMs ?? 0) + (firstTokenMs ?? 0),
-        decodeMs: (session.usage?.decodeMs ?? 0) + (decodeMs ?? 0),
-        timedOutputTokens:
-          (session.usage?.timedOutputTokens ?? 0) +
-          (timed ? step('outputTokens') : 0),
-      },
-      updatedAt: historical ? session.updatedAt : Date.now(),
-    };
-  }
-
-  // So is a model or thinking change: it was already recorded when this arrived,
-  // since the notification is how another client's switch reaches this one. The
-  // whole option set comes with it, so the lists and the selections cannot
-  // disagree.
-  if (kind === 'config_option_update') {
-    const { model, thinking } = parseSessionOptions(update.configOptions);
-    // An agent may offer thinking without a model selector, so both have to be
-    // absent before the update is nothing this client renders.
-    if (!model && !thinking) return null;
-    return {
-      ...session,
-      model,
-      thinking,
-      updatedAt: historical ? session.updatedAt : Date.now(),
-    };
-  }
-
-  // A mode switch carries only the id that is now active; the available list
-  // came with the session and does not change while it is open.
-  if (kind === 'current_mode_update') {
-    const currentValue =
-      typeof update.currentModeId === 'string' ? update.currentModeId : null;
-    if (!currentValue || !session.sandboxMode) return null;
-    return {
-      ...session,
-      sandboxMode: { ...session.sandboxMode, currentValue },
-      updatedAt: historical ? session.updatedAt : Date.now(),
-    };
-  }
-
-  // Read before a turn is located, so a turn is never opened for an update that
-  // turns out to carry nothing.
-  const userText =
-    kind === 'user_message_chunk' ? textOf(update.content) : null;
-  const userImage =
-    kind === 'user_message_chunk' ? imageOf(update.content) : null;
-  if (kind === 'user_message_chunk' && userText === null && userImage === null)
-    return null;
-
-  const found = locateTurn(session.turns, turnIdOf(params));
-  if (!found) return null;
-  const { index } = found;
-
-  const turn = { ...found.turns[index] };
-
-  // A turn whose end the agent already reported — by the reply a replay came
-  // with, or by the status channel for one it started on its own — lands
-  // closed however its updates are ordered. Updates that arrive afterwards
-  // still fill it in; they just no longer describe a running turn.
-  const announcedEnd = replayedEnd ?? liveEndOf(session, turnIdOf(params));
-  if (announcedEnd !== undefined && turn.endReason === undefined) {
-    turn.endReason = announcedEnd.endReason;
-    turn.endedAt = Date.now();
-    if (announcedEnd.error !== undefined) {
-      turn.error = { message: announcedEnd.error };
-    }
-    forgetLiveEnd(session.backendId, announcedEnd.turnId);
-  }
-
-  if (kind === 'user_message_chunk') {
-    // An image is recorded after the text it was sent with, so it extends the
-    // turn instead of opening anything of its own.
-    if (userImage !== null) {
-      turn.images = [...(turn.images ?? []), userImage];
-    }
-    if (userText !== null) {
-      const context = contextKindOf(userText);
-      if (context !== null) {
-        // A block the agent wrote is its own card, not input: it was not said by
-        // the user, so it must fill neither a bubble nor a steer slot.
-        turn.contextBlocks = [
-          ...(turn.contextBlocks ?? []),
-          { kind: context, text: userText },
-        ];
-      } else if (!turn.userInput) {
-        // A user message is not a step — steps are what the agent did — so it
-        // settles the turn's text and nothing else. That text is what fills in a
-        // turn which came from the log; a turn this client opened already knows
-        // it, because it is what was sent.
-        turn.userInput = userText;
-      } else if (userText !== turn.userInput) {
-        // A steered message is a new user input arriving mid-turn. Text matching
-        // what the turn already holds is the sent message coming back, so it
-        // changes nothing; anything else is a steer and becomes its own bubble.
-        turn.steeredInputs = [...(turn.steeredInputs ?? []), userText];
-      }
-    }
-  } else {
-    const steps = turn.steps.map((st) => ({
-      ...st,
-      toolCalls: [...st.toolCalls],
-    }));
-    const last = steps[steps.length - 1];
-    // A numbered step is grouped by the index the agent gave it; an update
-    // carrying no index falls back to grouping by arrival order.
-    const stepIndex = stepIndexOf(params);
-
-    if (kind === 'agent_thought_chunk') {
-      const text = textOf(update.content);
-      if (text === null) return null;
-      if (stepIndex !== null) {
-        const step = stepFor(steps, stepIndex);
-        step.thought = (step.thought ?? '') + text;
-      } else if (!last || last.toolCalls.length > 0) {
-        // Reasoning opens a step the way message text does — a step is one
-        // sampling, and thinking is what that sampling produced first. Reasoning
-        // seen after the step's tool calls belongs to the next sampling.
-        steps.push({
-          id: uid('st'),
-          thought: text,
-          assistantText: '',
-          toolCalls: [],
-        });
-      } else {
-        last.thought = (last.thought ?? '') + text;
-      }
-    } else if (kind === 'agent_message_chunk') {
-      const text = textOf(update.content);
-      if (text === null) return null;
-      if (stepIndex !== null) {
-        stepFor(steps, stepIndex).assistantText += text;
-      } else if (!last || last.toolCalls.length > 0) {
-        // A step ends at its tool calls; text after them opens a new step.
-        steps.push({ id: uid('st'), assistantText: text, toolCalls: [] });
-      } else {
-        last.assistantText += text;
-      }
-    } else if (kind === 'tool_call') {
-      const id = String(update.toolCallId ?? uid('tc'));
-      const existing = findCall(steps, id);
-      // A call that is already on screen is being described further, not added:
-      // the agent announces a tool before the model has written its arguments,
-      // and an agent that sends the whole call twice must not produce two rows.
-      if (existing) {
-        Object.assign(existing, toolCallFields(update, id));
-        return null;
-      }
-      const call = toolCallFields(update, id);
-      if (stepIndex !== null) {
-        stepFor(steps, stepIndex).toolCalls.push(call);
-      } else if (last) {
-        // The call belongs to the current step — one sampling streams its text
-        // then issues its calls. Only a fresh turn (no step yet) opens a new one.
-        last.toolCalls.push(call);
-      } else {
-        steps.push({ id: uid('st'), assistantText: '', toolCalls: [call] });
-      }
-    } else if (kind === 'tool_call_update') {
-      const callId = String(update.toolCallId ?? '');
-      let matched = false;
-      for (const step of steps) {
-        const tc = step.toolCalls.find((c) => c.id === callId);
-        if (tc) {
-          // An update that arrives at all means the agent has moved past naming
-          // the call, whether or not it says where it moved to.
-          if (!isPending(update)) tc.pending = false;
-          if (update.rawInput !== undefined)
-            tc.args = JSON.stringify(update.rawInput);
-          if (typeof update.title === 'string') tc.title = update.title;
-          const diffs = diffsOf(update);
-          if (diffs) tc.diffs = diffs;
-          tc.result = resultOf(update);
-          // The backend states whether the tool failed rather than leaving it to
-          // be read off the text, which the UI needs before it can render
-          // anything.
-          const raw = update.rawOutput as Json | undefined;
-          tc.isError =
-            raw !== null && typeof raw === 'object' && 'is_error' in raw
-              ? Boolean((raw as Json).is_error)
-              : undefined;
-          matched = true;
-          break;
-        }
-      }
-      if (!matched) return null;
-    } else {
-      return null;
-    }
-
-    turn.steps = steps;
-  }
-
-  // Copied before the turn is written back, so the session's own array is never
-  // mutated: the store compares by reference to decide what to re-render.
-  const next = [...found.turns];
-  next[index] = turn;
-  return {
-    ...session,
-    turns: next,
-    updatedAt: historical ? session.updatedAt : Date.now(),
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Batching of session/update notifications (production only)
-// ---------------------------------------------------------------------------
-//
-// A history replay can fire hundreds of `session/update` notifications in a few
-// milliseconds. Applying each one as a separate `set()` re-renders the transcript
-// hundreds of times. These accumulate notifications and flush them in one state
-// write per animation frame. Only used outside tests (see onNotify).
-
-const pendingUpdates: Json[] = [];
-let flushScheduled = false;
-
-function flushPendingUpdates() {
-  flushScheduled = false;
-  if (pendingUpdates.length === 0) return;
-
-  const batch = pendingUpdates.splice(0);
-  const byTarget = new Map<string, Json[]>();
-  for (const params of batch) {
-    const target = String(params.sessionId ?? '');
-    let list = byTarget.get(target);
-    if (!list) {
-      list = [];
-      byTarget.set(target, list);
-    }
-    list.push(params);
-  }
-
-  const state = useSessionStore.getState();
-  const sessions = state.sessions;
-  let next = sessions;
-  let changed = false;
-
-  for (const [target, updates] of byTarget) {
-    const index = next.findIndex((s) => s.backendId === target);
-    if (index < 0) continue;
-
-    let session = next[index];
-    for (const params of updates) {
-      const updated = applyUpdate(session, params, replaying.has(target));
-      if (updated) {
-        session = updated;
-        changed = true;
-      }
-    }
-
-    if (session !== next[index]) {
-      if (next === sessions) next = [...sessions];
-      next[index] = session;
-    }
-  }
-
-  if (changed) useSessionStore.setState({ sessions: next });
-}
-
-// Flush any pending batched updates synchronously. Called from select's
-// .finally() to ensure the conversation is fully applied before the loading
-// indicator goes away.
-export function flushPendingReplayUpdates() {
-  flushPendingUpdates();
-}
+export { flushPendingReplayUpdates };
 
 interface SessionState {
   sessions: Session[];
@@ -773,32 +171,6 @@ export function attachmentsFor(
 ): Attachment[] {
   return state.attachments[draftKeyOf(state.sessions, id)] ?? NO_ATTACHMENTS;
 }
-
-// The backend sessions whose `session/load` is still in flight. The updates they
-// hand over replay a conversation from the past, so they must not restamp the
-// session's `updatedAt` and make a stale row read as "just now".
-const replaying = new Set<string>();
-
-// The newest sequence number applied for each backend session.
-//
-// Updates are increments, so a number that skips means the channel dropped what
-// came between. Cleared when a load starts, then seeded from the load response's
-// own last number: the replay is taken from there rather than from the stream,
-// so what counts as "already applied" is exactly what the response carried.
-const lastSeq = new Map<string, number>();
-
-// The repairs already spent on one open of a session. A session with a
-// persistently lagging stream would otherwise reload in a loop; once the budget
-// is gone the loss is reported instead of retried.
-const repairCounts = new Map<string, number>();
-
-// How many times one open may rebuild its conversation before giving up.
-const MAX_REPAIRS = 3;
-
-// A gap while a turn was running waits for the turn to close: the text a turn
-// has produced since its last flush exists only in the stream, and rebuilding
-// the conversation mid-turn would drop it.
-const repairPending = new Set<string>();
 
 // MCP status that arrived before the session it names was in the store.
 //
@@ -1052,119 +424,17 @@ function applyTurnEnded(params: Json) {
   );
 }
 
-function beginReopen(backendId: string) {
-  replaying.add(backendId);
-  useSessionStore.setState((s) => ({ reopeningCount: s.reopeningCount + 1 }));
-}
-
-function endReopen(backendId: string) {
-  replaying.delete(backendId);
-  // Floored, so a stray end cannot leave the prompt locked with nothing in flight.
-  useSessionStore.setState((s) => ({
-    reopeningCount: Math.max(0, s.reopeningCount - 1),
-  }));
-}
-
-// Whether an update is the next one in its session's stream.
-//
-// Returns `false` for one already applied — a replay notification that straggled
-// past the response — and schedules a repair for a number that skipped the ones
-// before it. The update itself is still applied: leaving the transcript frozen
-// until the repair lands would hide the live text that came after the gap.
-//
-// Until a load's reply says where its replay ended, the stream's numbers cannot
-// be placed: the response's copy defines that boundary, so nothing is seeded from
-// an update arriving before it.
-function trackSeq(backendId: string, seq: number): boolean {
-  // A session this client does not hold has nowhere to put the update, so its
-  // numbers are not worth remembering: the load that brings it will reset them.
-  if (
-    !useSessionStore
-      .getState()
-      .sessions.some((session) => session.backendId === backendId)
-  ) {
-    return true;
-  }
-  const last = lastSeq.get(backendId);
-  if (last === undefined) {
-    if (!replaying.has(backendId)) lastSeq.set(backendId, seq);
-    return true;
-  }
-  if (seq <= last) return false;
-  lastSeq.set(backendId, seq);
-  if (seq > last + 1) requestRepair(backendId);
-  return true;
-}
-
-// Rebuilds one session's conversation from the log, because the stream it was
-// reading lost part of it. Deferred while a turn runs, or while a load is already
-// rebuilding it.
-function requestRepair(backendId: string) {
-  if (replaying.has(backendId)) {
-    repairPending.add(backendId);
-    return;
-  }
-  const session = useSessionStore
-    .getState()
-    .sessions.find((s) => s.backendId === backendId);
-  if (!session) return;
-  if (isBusy(session)) {
-    repairPending.add(backendId);
-    return;
-  }
-  const spent = repairCounts.get(backendId) ?? 0;
-  if (spent >= MAX_REPAIRS) {
-    toast.error(t('session.repairFailed'));
-    return;
-  }
-  repairCounts.set(backendId, spent + 1);
-  startLoad(session.id, true);
-}
-
-// Replaces the turns the replayed stream built with the copy the response
-// carries.
-//
-// The stream is lossy under a burst and says nothing about what it dropped; the
-// response is the same updates delivered whole. Turns the copy does not name are
-// ones that happened after the log was read — a live turn still streaming — and
-// they stay, after the recorded ones.
-function replayTurns(backendId: string, history: Json[]) {
-  if (history.length === 0) return;
-  useSessionStore.setState((s) => ({
-    sessions: s.sessions.map((session) => {
-      if (session.backendId !== backendId) return session;
-      let base: Session = { ...session, turns: [] };
-      for (const params of history) {
-        const updated = applyUpdate(base, params, true);
-        if (updated) base = updated;
-      }
-      const recorded = new Set(
-        base.turns
-          .map((turn) => turn.backendTurnId)
-          .filter((id): id is string => id !== undefined),
-      );
-      const live = session.turns.filter(
-        (turn) =>
-          turn.backendTurnId === undefined || !recorded.has(turn.backendTurnId),
-      );
-      // The copy is the session, not just its turns: a usage report it carries
-      // fills in one the stream dropped, the same way its text does.
-      return { ...base, turns: [...base.turns, ...live] };
-    }),
-  }));
-}
-
 // Starts a `session/load` for one session and folds its answer in.
 //
 // `repairing` separates a repair from opening a session: a fresh open starts the
 // repair budget over, while a repair keeps what it has already spent.
-function startLoad(localId: string, repairing: boolean) {
+export function startLoad(localId: string, repairing: boolean) {
   const state = useSessionStore.getState();
   const session = state.sessions.find((s) => s.id === localId);
   const backendId = session?.backendId;
   if (!session || !backendId) return;
   // A load already on its way for this session would replay on top of itself.
-  if (replaying.has(backendId)) return;
+  if (isReplaying(backendId)) return;
   // Marked before the request rather than after it answers: a second click while
   // the first load is still in flight must not ask for the same conversation
   // again, and waiting for the reply would leave that window open.
@@ -1175,9 +445,9 @@ function startLoad(localId: string, repairing: boolean) {
       ),
     }));
   }
-  if (!repairing) repairCounts.delete(backendId);
+  if (!repairing) forgetRepairCount(backendId);
   beginReopen(backendId);
-  lastSeq.delete(backendId);
+  forgetSeq(backendId);
   // Taken before the request: if the catalog moves while the load is in flight,
   // the session is left to be read again rather than stamped with a version its
   // reply may not reflect.
@@ -1202,7 +472,7 @@ function startLoad(localId: string, repairing: boolean) {
           result.compactionAfterTurns ?? 0,
         );
       }
-      if (result.lastSeq !== null) lastSeq.set(backendId, result.lastSeq);
+      if (result.lastSeq !== null) recordSeq(backendId, result.lastSeq);
       // The reply says which model, thinking level, and sandbox mode the
       // conversation was left on, so the pickers are right from the moment it
       // appears.
@@ -1232,7 +502,7 @@ function startLoad(localId: string, repairing: boolean) {
       endReopen(backendId);
       // A gap seen while the load was in flight had no way to rebuild anything;
       // now that it has landed, the session is repaired if it still needs to be.
-      if (loaded && repairPending.delete(backendId)) requestRepair(backendId);
+      if (loaded && takeRepairPending(backendId)) requestRepair(backendId);
       // A turn that closed while the replay was in flight had its follow-up
       // refused; it is owed one now that the conversation is back.
       flushFollowups(localId);
@@ -1273,64 +543,6 @@ function refreshOptionsOf(localId: string) {
     // A failed read leaves the session showing what it had; the next turn
     // reports a session the agent no longer has.
     .catch(() => undefined);
-}
-
-// How each replayed turn ended, as the `session/load` reply reported it, under
-// the backend session id and the agent's own turn ids.
-//
-// The reply and the replayed updates travel on different channels — the reply
-// answers the request while the updates are notifications — so the reply can
-// land first, and the turns it ended are then opened by updates still on their
-// way. The record closes them as they open, so a replay lands the same however
-// the two order themselves. Not consumed on a match: every update of a listed
-// turn is history from the same replay and reads the record to stay so.
-const replayTurnEnds = new Map<string, Map<string, LoadedTurnEnd>>();
-
-function rememberReplayTurnEnds(backendId: string, turns: LoadedTurnEnd[]) {
-  const ends = new Map<string, LoadedTurnEnd>();
-  for (const turn of turns) ends.set(turn.turnId, turn);
-  replayTurnEnds.set(backendId, ends);
-}
-
-// How the replay ended the turn this update names, when the reply listed it.
-function replayEndOf(
-  session: Session,
-  turnId: string | null,
-): LoadedTurnEnd | undefined {
-  if (turnId === null || session.backendId === null) return undefined;
-  return replayTurnEnds.get(session.backendId)?.get(turnId);
-}
-
-// Turn endings announced on the status channel rather than by a prompt reply.
-//
-// A turn the agent starts on its own — one answering a background job — has no
-// `session/prompt` promise to close it on the client, so the agent announces its
-// end separately. The status can arrive before the turn's first update, which
-// is what makes the turn on screen in the first place, so an end with no turn to
-// close is kept until that turn opens.
-const liveTurnEnds = new Map<string, Map<string, LoadedTurnEnd>>();
-
-function rememberLiveTurnEnd(backendId: string, end: LoadedTurnEnd) {
-  const ends = liveTurnEnds.get(backendId) ?? new Map<string, LoadedTurnEnd>();
-  ends.set(end.turnId, end);
-  liveTurnEnds.set(backendId, ends);
-}
-
-// How a live turn ended, when the agent has already said so.
-function liveEndOf(
-  session: Session,
-  turnId: string | null,
-): LoadedTurnEnd | undefined {
-  if (turnId === null || session.backendId === null) return undefined;
-  return liveTurnEnds.get(session.backendId)?.get(turnId);
-}
-
-function forgetLiveEnd(backendId: string | null, turnId: string) {
-  if (backendId === null) return;
-  const ends = liveTurnEnds.get(backendId);
-  if (!ends) return;
-  ends.delete(turnId);
-  if (ends.size === 0) liveTurnEnds.delete(backendId);
 }
 
 // A session is busy while its newest turn has not been closed. Cancellation is
@@ -1516,7 +728,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             let changed = false;
             const next = sessions.map((s) => {
               if (s.backendId !== target) return s;
-              const updated = applyUpdate(s, params, replaying.has(target));
+              const updated = applyUpdate(s, params, isReplaying(target));
               if (updated) {
                 changed = true;
                 return updated;
@@ -1526,15 +738,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
             if (changed) set({ sessions: next });
           } else {
             // Production: batch updates to reduce React re-renders during replay.
-            pendingUpdates.push(params);
-            if (!flushScheduled) {
-              flushScheduled = true;
-              if (typeof requestAnimationFrame !== 'undefined') {
-                requestAnimationFrame(flushPendingUpdates);
-              } else {
-                setTimeout(flushPendingUpdates, 0);
-              }
-            }
+            enqueueUpdate(params);
           }
         });
         // The agent is asked what sessions exist before anything is shown, so a
@@ -2274,9 +1478,9 @@ function removeSession(id: string) {
   if (!removed) return;
   optionsEpoch.delete(id);
   if (backendId !== null) {
-    lastSeq.delete(backendId);
-    repairCounts.delete(backendId);
-    repairPending.delete(backendId);
+    forgetSeq(backendId);
+    forgetRepairCount(backendId);
+    forgetRepairPending(backendId);
   }
   saveDrafts(useSessionStore.getState().drafts);
   if (movedTo === null) return;
@@ -2386,7 +1590,7 @@ function closeTurn(
   const backendId =
     useSessionStore.getState().sessions.find((s) => s.id === sessionId)
       ?.backendId ?? null;
-  if (backendId !== null && repairPending.delete(backendId)) {
+  if (backendId !== null && takeRepairPending(backendId)) {
     requestRepair(backendId);
   }
   // A finished turn releases the first waiting follow-up as its own turn; that
@@ -2399,7 +1603,7 @@ function closeTurn(
 // running, so it stays open. The session's `updatedAt` is left alone: this is a
 // conversation from the past, and stamping it now would make a stale row read as
 // "just now". A turn the replay opens after this runs is closed the same way
-// as it opens — see `replayTurnEnds`.
+// as it opens — see `rememberReplayTurnEnds`.
 function closeReplayedTurns(sessionId: string, turns: LoadedTurnEnd[]) {
   if (turns.length === 0) return;
   const ended = new Map(turns.map((turn) => [turn.turnId, turn]));
