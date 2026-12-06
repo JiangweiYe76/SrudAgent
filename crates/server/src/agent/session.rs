@@ -113,7 +113,11 @@ impl Agent {
 
     pub(super) async fn handle_close(&self, params: Value) -> Result<(), AcpError> {
         let request: CloseSessionRequest = parse_params(params)?;
-        self.require_session(&request.session_id)?;
+        // Closing is idempotent: a session that is no longer held has nothing
+        // to stop or release, so it answers with the same empty result.
+        if self.sessions.get(&request.session_id).is_none() {
+            return Ok(());
+        }
         // ACP requires the ongoing work to be cancelled and finished before the
         // resources are released, so the turn is stopped and awaited rather than
         // left running against a session the agent no longer holds.
@@ -622,6 +626,47 @@ mod tests {
                 .await,
         );
         assert_eq!(i32::from(error.code), SESSION_NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn closing_twice_returns_the_same_empty_result() {
+        let agent = agent(scripted(vec![]));
+        initialize(&agent).await;
+        let session_id = new_session(&agent).await;
+
+        for _ in 0..2 {
+            let reply = agent
+                .handle(request(
+                    SESSION_CLOSE,
+                    json!({ "sessionId": session_id.0.as_ref() }),
+                ))
+                .await;
+            assert!(matches!(reply.inner(), Response::Result { .. }));
+        }
+    }
+
+    #[tokio::test]
+    async fn closing_a_deleted_session_returns_the_same_empty_result() {
+        let agent = agent(scripted(vec![]));
+        initialize(&agent).await;
+        let session_id = new_session(&agent).await;
+
+        result_of(
+            agent
+                .handle(request(
+                    SESSION_DELETE,
+                    json!({ "sessionId": session_id.0.as_ref() }),
+                ))
+                .await,
+        );
+
+        let reply = agent
+            .handle(request(
+                SESSION_CLOSE,
+                json!({ "sessionId": session_id.0.as_ref() }),
+            ))
+            .await;
+        assert!(matches!(reply.inner(), Response::Result { .. }));
     }
 
     #[tokio::test]
