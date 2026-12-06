@@ -22,6 +22,8 @@ const en = {
   'sidebar.created': 'Created {time}',
   'sidebar.updated': 'Updated {time}',
   'sidebar.newSessionHere': 'New session here',
+  'sidebar.collapseWorkspace': 'Collapse workspace',
+  'sidebar.expandWorkspace': 'Expand workspace',
 
   'skills.open': 'Skills',
   'skills.title': 'Skills',
