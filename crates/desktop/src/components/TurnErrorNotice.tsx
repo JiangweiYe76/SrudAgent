@@ -89,7 +89,7 @@ export function TurnErrorNotice({
   return (
     <div
       role="alert"
-      className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-border px-3.5 py-2.5 text-[13px] leading-normal"
+      className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-border px-3.5 py-2.5 text-[13px] leading-normal"
     >
       <TriangleAlert className="h-3.5 w-3.5 shrink-0 text-destructive" />
       <span className="text-foreground">{title}</span>
