@@ -1,20 +1,9 @@
 import { create } from 'zustand';
 import { toast } from 'sonner';
-import type {
-  Attachment,
-  BackgroundJob,
-  McpStatus,
-  ModelOptions,
-  SandboxModeOptions,
-  Session,
-  ThinkingOptions,
-  Turn,
-  TurnEndReason,
-  TurnError,
-} from './types';
+import type { Attachment, Session, Turn } from './types';
 import { DEFAULT_SANDBOX_MODE } from './types';
 import { t } from './i18n';
-import { loadDrafts, saveDrafts } from './drafts';
+import { saveDrafts } from './drafts';
 import {
   draftModelOptions,
   draftThinkingOptions,
@@ -28,57 +17,82 @@ import {
   initialize,
   killJob as requestKillJob,
   listSessions,
-  loadSession,
   newSession,
   onNotify,
-  readSessionOptions,
   setSessionModel,
   setSessionMode,
   setSessionThinking,
-  type ListedSession,
-  type LoadedSession,
-  type LoadedTurnEnd,
   type SessionOptions,
-  RpcFailure,
   regenerateTurn as requestRegenerate,
   sendPrompt,
   steerTurn as requestSteer,
-  SESSION_NOT_FOUND,
   SRUD_JOB_UPDATED,
   SRUD_SESSION_COMPACTED,
   SRUD_SESSION_COMPACTION_DELTA,
   SRUD_SESSION_MCP_STATUS,
   SRUD_TURN_ENDED,
   setSessionTitle,
-  type Json,
 } from './acp';
+import {
+  applyCompactionDelta,
+  applyCompacted,
+  applyCompactionTo,
+  beginCompaction,
+  restoreCompaction,
+  setCompacting,
+} from './session/compaction';
+import {
+  applyJobUpdate,
+  applyMcpStatus,
+  takePendingMcpStatus,
+} from './session/events';
+import { freshSession, listedSession } from './session/factory';
 import { uid } from './session/ids';
+import {
+  applyTurnEnded,
+  closeTurn,
+  flushFollowups,
+  removeSession,
+  startLoad,
+  turnErrorOf,
+} from './session/lifecycle';
 import { mapStopReason, seqOf } from './session/parse';
+import { enqueueUpdate, isReplaying, trackSeq } from './session/replay';
 import {
-  applyUpdate,
-  rememberLiveTurnEnd,
-  rememberReplayTurnEnds,
-  withoutOutput,
-} from './session/update';
+  attachmentsFor,
+  canChooseWorkspace,
+  deleteWarning,
+  displayTitle,
+  draftFor,
+  draftKeyOf,
+  isBusy,
+  isReopening,
+  listedDrafts,
+  withoutDraft,
+} from './session/selectors';
 import {
-  beginReopen,
-  endReopen,
-  enqueueUpdate,
-  flushPendingReplayUpdates,
-  forgetRepairCount,
-  forgetRepairPending,
-  forgetSeq,
-  isReplaying,
-  recordSeq,
-  replayTurns,
-  requestRepair,
-  takeRepairPending,
-  trackSeq,
-} from './session/replay';
+  invalidateOptions,
+  offers,
+  refreshOptionsOf,
+  setModelOf,
+  setOptionsVersionOf,
+  setSandboxModeOf,
+  setThinkingOf,
+} from './session/settings';
+import { applyUpdate, withoutOutput } from './session/update';
 
-export { flushPendingReplayUpdates };
+export {
+  attachmentsFor,
+  canChooseWorkspace,
+  deleteWarning,
+  displayTitle,
+  draftFor,
+  isBusy,
+  isReopening,
+};
+export { flushPendingReplayUpdates } from './session/replay';
 
-interface SessionState {
+export interface SessionState {
   sessions: Session[];
   activeId: string;
   // Set when the backend handshake or a request fails; shown by the UI.
@@ -142,517 +156,6 @@ interface SessionState {
   // to copy.
   forkSession: (id: string) => void;
   deleteSession: (id: string) => void;
-}
-
-// A session's conversation is on its way in.
-export function isReopening(
-  state: Pick<SessionState, 'reopeningCount'>,
-): boolean {
-  return state.reopeningCount > 0;
-}
-
-// What a session's input box shows: the draft filed under its key, or empty
-// when it has none.
-export function draftFor(
-  state: Pick<SessionState, 'sessions' | 'drafts'>,
-  id: string,
-): string {
-  return state.drafts[draftKeyOf(state.sessions, id)] ?? '';
-}
-
-// A stable empty list, so a box holding no images keeps returning the same
-// reference and a selector on it does not re-render on every store write.
-const NO_ATTACHMENTS: Attachment[] = [];
-
-// The images a session's input box holds.
-export function attachmentsFor(
-  state: Pick<SessionState, 'sessions' | 'attachments'>,
-  id: string,
-): Attachment[] {
-  return state.attachments[draftKeyOf(state.sessions, id)] ?? NO_ATTACHMENTS;
-}
-
-// MCP status that arrived before the session it names was in the store.
-//
-// `session/new` starts its servers before it answers, so their status can reach
-// the window while the request that creates the session is still in flight.
-// These are applied when the backend id is linked; the cap keeps a session
-// deleted before that from holding memory.
-const pendingMcpStatus = new Map<string, McpStatus>();
-const MAX_PENDING_MCP_STATUS = 64;
-
-function isMcpConnectionState(value: unknown): value is McpStatus['state'] {
-  return value === 'connecting' || value === 'ready' || value === 'failed';
-}
-
-function parseMcpStatus(params: Json): McpStatus | null {
-  if (!isMcpConnectionState(params.state)) return null;
-  const servers = Array.isArray(params.servers)
-    ? params.servers.flatMap((entry) => {
-        const server = entry as Json | undefined;
-        const name = server?.name;
-        const state = server?.state;
-        if (typeof name !== 'string' || !isMcpConnectionState(state)) return [];
-        const error =
-          typeof server?.error === 'string' ? server.error : undefined;
-        return [{ name, state, ...(error ? { error } : {}) }];
-      })
-    : [];
-  return { state: params.state, servers };
-}
-
-// Records the summary a session was compacted into, without touching its turns.
-// Starts a compaction on screen before the agent answers: an empty card appears
-// after the current turns and fills as chunks arrive, so the reader sees the
-// work rather than a disabled button.
-function beginCompaction(localId: string) {
-  useSessionStore.setState((s) => ({
-    sessions: s.sessions.map((session) =>
-      session.id === localId
-        ? {
-            ...session,
-            compacting: true,
-            compaction: '',
-            compactionAfter: session.turns.length,
-            ...(session.usage ? { usage: { ...session.usage, used: 0 } } : {}),
-          }
-        : session,
-    ),
-  }));
-}
-
-// Appends one chunk to the summary the reader is watching. Ignored once the
-// final summary has landed, so a late chunk cannot corrupt it.
-function appendCompactionDelta(backendId: string, delta: string) {
-  useSessionStore.setState((s) => ({
-    sessions: s.sessions.map((session) =>
-      session.backendId === backendId && session.compacting
-        ? { ...session, compaction: (session.compaction ?? '') + delta }
-        : session,
-    ),
-  }));
-}
-
-function applyCompactionDelta(params: Json) {
-  const backendId =
-    typeof params.sessionId === 'string' ? params.sessionId : '';
-  const delta = typeof params.delta === 'string' ? params.delta : '';
-  if (!backendId || !delta) return;
-  appendCompactionDelta(backendId, delta);
-}
-
-// Restores what the session showed before a compaction that failed.
-function restoreCompaction(
-  localId: string,
-  previous: { compaction?: string; after?: number },
-) {
-  useSessionStore.setState((s) => ({
-    sessions: s.sessions.map((session) =>
-      session.id === localId
-        ? {
-            ...session,
-            compaction: previous.compaction,
-            compactionAfter: previous.after,
-          }
-        : session,
-    ),
-  }));
-}
-
-// Applies a compaction a session reported. The turns before it stay on screen:
-// the model stopped reading them, but the reader can still look back. The
-// context reading is cleared — the newest usage report described a history that
-// no longer exists, and the next step reports the reduced one.
-function applyCompactionTo(
-  localId: string,
-  summary: string,
-  afterTurns: number,
-) {
-  useSessionStore.setState((s) => ({
-    sessions: s.sessions.map((session) =>
-      session.id === localId
-        ? {
-            ...session,
-            compaction: summary,
-            compactionAfter: afterTurns,
-            compacting: false,
-            ...(session.usage ? { usage: { ...session.usage, used: 0 } } : {}),
-          }
-        : session,
-    ),
-  }));
-}
-
-function applyCompacted(params: Json) {
-  const backendId =
-    typeof params.sessionId === 'string' ? params.sessionId : '';
-  const summary = typeof params.summary === 'string' ? params.summary : '';
-  if (!backendId || !summary) return;
-  const afterTurns =
-    typeof params.afterTurns === 'number' &&
-    Number.isInteger(params.afterTurns) &&
-    params.afterTurns >= 0
-      ? params.afterTurns
-      : 0;
-  const session = useSessionStore
-    .getState()
-    .sessions.find((candidate) => candidate.backendId === backendId);
-  if (session) applyCompactionTo(session.id, summary, afterTurns);
-}
-
-function setCompacting(localId: string, compacting: boolean) {
-  useSessionStore.setState((s) => ({
-    sessions: s.sessions.map((session) =>
-      session.id === localId ? { ...session, compacting } : session,
-    ),
-  }));
-}
-
-function applyMcpStatus(params: Json) {
-  const backendId =
-    typeof params.sessionId === 'string' ? params.sessionId : '';
-  const status = parseMcpStatus(params);
-  if (!backendId || !status) return;
-  const known = useSessionStore
-    .getState()
-    .sessions.some((session) => session.backendId === backendId);
-  if (!known) {
-    if (pendingMcpStatus.size >= MAX_PENDING_MCP_STATUS)
-      pendingMcpStatus.clear();
-    pendingMcpStatus.set(backendId, status);
-    return;
-  }
-  pendingMcpStatus.delete(backendId);
-  useSessionStore.setState((s) => ({
-    sessions: s.sessions.map((session) =>
-      session.backendId === backendId
-        ? { ...session, mcpStatus: status }
-        : session,
-    ),
-  }));
-}
-
-function parseJob(value: Json | undefined): BackgroundJob | null {
-  if (!value) return null;
-  const status = value.status;
-  if (
-    status !== 'running' &&
-    status !== 'completed' &&
-    status !== 'failed' &&
-    status !== 'killed'
-  )
-    return null;
-  return {
-    id: String(value.id ?? ''),
-    kind: String(value.kind ?? ''),
-    label: String(value.label ?? ''),
-    status,
-    ...(typeof value.detail === 'string' ? { detail: value.detail } : {}),
-  };
-}
-
-function applyJobUpdate(params: Json) {
-  const backendId =
-    typeof params.sessionId === 'string' ? params.sessionId : '';
-  if (!backendId) return;
-  const event = typeof params.event === 'string' ? params.event : '';
-  const job = parseJob(params.job as Json | undefined);
-  const removed = typeof params.jobId === 'string' ? params.jobId : null;
-
-  useSessionStore.setState((s) => {
-    let changed = false;
-    const sessions = s.sessions.map((session) => {
-      if (session.backendId !== backendId) return session;
-      const jobs = session.jobs ?? [];
-      if (event === 'removed') {
-        if (removed === null) return session;
-        const next = jobs.filter((entry) => entry.id !== removed);
-        if (next.length === jobs.length) return session;
-        changed = true;
-        return { ...session, jobs: next };
-      }
-      if (!job) return session;
-      const index = jobs.findIndex((entry) => entry.id === job.id);
-      changed = true;
-      return {
-        ...session,
-        jobs:
-          index === -1
-            ? [...jobs, job].slice(-20)
-            : jobs.map((entry) => (entry.id === job.id ? job : entry)),
-      };
-    });
-    return changed ? { sessions } : s;
-  });
-}
-
-// Closes a turn the agent ended without a `session/prompt` reply.
-//
-// A completion turn the agent starts on its own has no request for the client to
-// await, so its end arrives on the status channel. When the turn is not on
-// screen yet the end is remembered instead; the update that opens it applies the
-// end on the way in, which keeps the order the two channels deliver them in from
-// mattering.
-function applyTurnEnded(params: Json) {
-  const backendId =
-    typeof params.sessionId === 'string' ? params.sessionId : '';
-  const turnId = typeof params.turnId === 'string' ? params.turnId : '';
-  if (!backendId || !turnId) return;
-  const stopReason =
-    typeof params.stopReason === 'string' ? params.stopReason : 'end_turn';
-  const error = typeof params.error === 'string' ? params.error : undefined;
-  const end: LoadedTurnEnd = {
-    turnId,
-    endReason: error !== undefined ? 'error' : mapStopReason(stopReason),
-    ...(error !== undefined ? { error } : {}),
-  };
-
-  const session = useSessionStore
-    .getState()
-    .sessions.find((s) => s.backendId === backendId);
-  const turn = session?.turns.find((t) => t.backendTurnId === turnId);
-  if (!session || !turn) {
-    rememberLiveTurnEnd(backendId, end);
-    return;
-  }
-  if (turn.endReason !== undefined) return;
-  closeTurn(
-    session.id,
-    turn.id,
-    end.endReason,
-    end.error !== undefined ? { message: end.error } : undefined,
-  );
-}
-
-// Starts a `session/load` for one session and folds its answer in.
-//
-// `repairing` separates a repair from opening a session: a fresh open starts the
-// repair budget over, while a repair keeps what it has already spent.
-export function startLoad(localId: string, repairing: boolean) {
-  const state = useSessionStore.getState();
-  const session = state.sessions.find((s) => s.id === localId);
-  const backendId = session?.backendId;
-  if (!session || !backendId) return;
-  // A load already on its way for this session would replay on top of itself.
-  if (isReplaying(backendId)) return;
-  // Marked before the request rather than after it answers: a second click while
-  // the first load is still in flight must not ask for the same conversation
-  // again, and waiting for the reply would leave that window open.
-  if (!session.loaded) {
-    useSessionStore.setState((s) => ({
-      sessions: s.sessions.map((sess) =>
-        sess.id === localId ? { ...sess, loaded: true } : sess,
-      ),
-    }));
-  }
-  if (!repairing) forgetRepairCount(backendId);
-  beginReopen(backendId);
-  forgetSeq(backendId);
-  // Taken before the request: if the catalog moves while the load is in flight,
-  // the session is left to be read again rather than stamped with a version its
-  // reply may not reflect.
-  const optionsVersion = useProviderStore.getState().catalogVersion;
-  let loaded: LoadedSession | null = null;
-  void loadSession(backendId, session.cwd)
-    .then((result) => {
-      loaded = result;
-      // Stored before the copy is applied: a turn that landed in the reply as
-      // ended opens closed when the copy names it.
-      rememberReplayTurnEnds(backendId, result.turns);
-      // Whatever the stream delivered while the load was open is applied first
-      // and then replaced, so the copy is never layered on top of it.
-      flushPendingReplayUpdates();
-      replayTurns(backendId, result.history);
-      // The reply names the summary a compaction left in place of the history
-      // before it; the replayed turns include the ones that came before.
-      if (result.compaction !== null) {
-        applyCompactionTo(
-          localId,
-          result.compaction,
-          result.compactionAfterTurns ?? 0,
-        );
-      }
-      if (result.lastSeq !== null) recordSeq(backendId, result.lastSeq);
-      // The reply says which model, thinking level, and sandbox mode the
-      // conversation was left on, so the pickers are right from the moment it
-      // appears.
-      if (result.model) setModelOf(localId, result.model);
-      setThinkingOf(localId, result.thinking);
-      setSandboxModeOf(localId, result.sandboxMode);
-      // The reply names selectors built from the catalog the load started
-      // from, which is what the version records.
-      setOptionsVersionOf(localId, optionsVersion);
-    })
-    .catch((err: unknown) => {
-      // A session the agent will not name is one this app cannot show, and
-      // showing it as an empty conversation would be a lie. It goes, and the
-      // sidebar is one row shorter rather than one wrong.
-      const gone = err instanceof RpcFailure && err.code === SESSION_NOT_FOUND;
-      if (!gone) {
-        useSessionStore.setState({ initError: String(err) });
-        return;
-      }
-      removeSession(localId);
-    })
-    .finally(() => {
-      // Only updates numbered after the copy are left: the ones the replay
-      // straggled in with are already in it, and applying them would duplicate.
-      flushPendingReplayUpdates();
-      if (loaded) closeReplayedTurns(localId, loaded.turns);
-      endReopen(backendId);
-      // A gap seen while the load was in flight had no way to rebuild anything;
-      // now that it has landed, the session is repaired if it still needs to be.
-      if (loaded && takeRepairPending(backendId)) requestRepair(backendId);
-      // A turn that closed while the replay was in flight had its follow-up
-      // refused; it is owed one now that the conversation is back.
-      flushFollowups(localId);
-    });
-}
-
-// Bumped whenever this client switches a session's selectors, so a read that
-// started earlier cannot land on top of the newer choice.
-const optionsEpoch = new Map<string, number>();
-
-function invalidateOptions(localId: string) {
-  optionsEpoch.set(localId, (optionsEpoch.get(localId) ?? 0) + 1);
-}
-
-// Reads one session's selectors when the catalog has moved on, and folds them
-// in.
-//
-// A session's selectors are a snapshot taken when it was created, opened, or
-// switched, so a catalog change since leaves it showing choices the agent may
-// no longer offer. Only the session that asks is read; the others are read when
-// they come back on screen.
-function refreshOptionsOf(localId: string) {
-  const session = useSessionStore
-    .getState()
-    .sessions.find((s) => s.id === localId);
-  const backendId = session?.backendId;
-  const version = useProviderStore.getState().catalogVersion;
-  if (!backendId || session.optionsVersion === version) return;
-  const epoch = optionsEpoch.get(localId) ?? 0;
-  void readSessionOptions(backendId)
-    .then(({ model, thinking }) => {
-      // A choice made while the read was in flight is newer than its answer.
-      if ((optionsEpoch.get(localId) ?? 0) !== epoch) return;
-      setModelOf(localId, model);
-      setThinkingOf(localId, thinking);
-      setOptionsVersionOf(localId, version);
-    })
-    // A failed read leaves the session showing what it had; the next turn
-    // reports a session the agent no longer has.
-    .catch(() => undefined);
-}
-
-// A session is busy while its newest turn has not been closed. Cancellation is
-// cooperative, so the turn stays open until `session/prompt` resolves — the
-// stop button must stay enabled for that whole window.
-export function isBusy(session: Session | undefined): boolean {
-  if (!session || session.turns.length === 0) return false;
-  return session.turns[session.turns.length - 1].endReason === undefined;
-}
-
-// Whether a session's directory can still be changed. Only a draft with nothing
-// said in it can move: ACP fixes `cwd` when the agent creates the session, and
-// a recorded turn means the agent has already been asked to work there.
-export function canChooseWorkspace(session: Session | undefined): boolean {
-  return !!session && !session.backendId && session.turns.length === 0;
-}
-
-// The key a session's draft is filed under: the backend id once the session
-// has one, its local id until then.
-function draftKeyOf(sessions: Session[], id: string): string {
-  return sessions.find((s) => s.id === id)?.backendId ?? id;
-}
-
-// The stored drafts whose session the agent still lists.
-function listedDrafts(sessions: Session[]): Record<string, string> {
-  const live = new Set(
-    sessions.map((s) => s.backendId).filter((id): id is string => id !== null),
-  );
-  const drafts: Record<string, string> = {};
-  for (const [key, text] of Object.entries(loadDrafts())) {
-    if (live.has(key)) drafts[key] = text;
-  }
-  return drafts;
-}
-
-function withoutDraft(
-  drafts: Record<string, string>,
-  key: string,
-): Record<string, string> {
-  if (!(key in drafts)) return drafts;
-  const next = { ...drafts };
-  delete next[key];
-  return next;
-}
-
-// A session starts as a local draft: no backend session, and only the directory
-// the user pointed it at, if any, until the first message materializes it. The
-// agent derives a title from the first message and announces it over
-// `session/update`.
-//
-// `cwd` is the directory the user chose, or empty for the workspace the agent
-// gives the session. The agent's own directory is not known until the session
-// exists, so a draft makes do with the choice it was handed.
-function freshSession(cwd = ''): Session {
-  const now = Date.now();
-  return {
-    id: uid('s'),
-    backendId: null,
-    cwd,
-    loaded: true,
-    title: null,
-    model: null,
-    thinking: null,
-    optionsVersion: 0,
-    sandboxMode: DEFAULT_SANDBOX_MODE,
-    turns: [],
-    followups: [],
-    createdAt: now,
-    updatedAt: now,
-  };
-}
-
-// A session the agent listed, whose conversation is not on screen yet.
-//
-// `loaded: false` is what separates it from a session with nothing said in it: the
-// two would otherwise look identical, and the sidebar would call a conversation
-// that has not arrived an empty one.
-function listedSession(info: ListedSession, now: number): Session {
-  return {
-    id: uid('s'),
-    backendId: info.sessionId,
-    cwd: info.cwd,
-    loaded: false,
-    title: info.title,
-    // Known once the conversation is loaded: the model comes back with it.
-    model: null,
-    thinking: null,
-    optionsVersion: 0,
-    sandboxMode: DEFAULT_SANDBOX_MODE,
-    turns: [],
-    followups: [],
-    createdAt: now,
-    updatedAt: info.updatedAt ?? now,
-  };
-}
-
-// How many turns a confirmation dialog should mention when deleting: a session
-// holding a conversation is worth warning about more loudly than an empty one.
-//
-// A session whose conversation has not been loaded has none to count, and counts
-// as none: the dialog would otherwise have to claim it is empty, which nobody
-// knows until it has been opened.
-export function deleteWarning(session: Session | undefined): number {
-  if (!session?.loaded) return 0;
-  return session.turns.length;
-}
-
-// The label shown for a session that has no title yet.
-export function displayTitle(session: Session | undefined): string {
-  return session?.title?.trim() || t('app.newSession');
 }
 
 // The app's one handshake and listing, shared by however many callers ask for it.
@@ -971,8 +474,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
               ?.title?.trim() || '';
           // Status that arrived while the request was in flight, before this
           // session had a backend id to match it against.
-          const pendingStatus = pendingMcpStatus.get(created.sessionId);
-          pendingMcpStatus.delete(created.sessionId);
+          const pendingStatus = takePendingMcpStatus(created.sessionId);
           useSessionStore.setState((s) => {
             // The draft moves to the backend id. Text typed while the backend
             // session was being created is still under the local id here.
@@ -1432,219 +934,3 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       });
   },
 }));
-
-// Drops a session from the store once the agent has confirmed the delete (or
-// immediately for a draft, which holds nothing backend-side), and picks what
-// to show next.
-//
-// The row is removed only after the agent agrees, so a failed delete leaves the
-// session visible instead of silently losing it from the UI. A turn still in
-// flight keeps streaming updates into the old turn, which `applyUpdate` no
-// longer matches — harmless, since the session is gone from the list.
-function removeSession(id: string) {
-  // Read before the row is filtered out: its conversation's bookkeeping is filed
-  // under the backend id, which stops being reachable once the row is gone.
-  const backendId =
-    useSessionStore.getState().sessions.find((s) => s.id === id)?.backendId ??
-    null;
-  if (backendId) pendingMcpStatus.delete(backendId);
-  // Where the view goes once the row is gone: `null` when the row that went was
-  // not the one on screen, so the view stays where it is and there is nothing
-  // more to ask for. An empty string means it was on screen and nothing is left.
-  let movedTo: string | null = null;
-  let removed = false;
-  useSessionStore.setState((s) => {
-    const remaining = s.sessions.filter((sess) => sess.id !== id);
-    if (remaining.length === s.sessions.length) return s;
-    removed = true;
-    // The key is resolved before the row is filtered out: it comes from the
-    // session itself, and the session is about to stop being there to ask.
-    const key = draftKeyOf(s.sessions, id);
-    const drafts = withoutDraft(s.drafts, key);
-    const attachments = { ...s.attachments };
-    delete attachments[key];
-    const unreadIds = s.unreadIds.filter((x) => x !== id);
-    if (s.activeId !== id)
-      return { sessions: remaining, drafts, attachments, unreadIds };
-    movedTo = remaining[0]?.id ?? '';
-    return {
-      sessions: remaining,
-      activeId: movedTo,
-      drafts,
-      attachments,
-      unreadIds,
-    };
-  });
-  if (!removed) return;
-  optionsEpoch.delete(id);
-  if (backendId !== null) {
-    forgetSeq(backendId);
-    forgetRepairCount(backendId);
-    forgetRepairPending(backendId);
-  }
-  saveDrafts(useSessionStore.getState().drafts);
-  if (movedTo === null) return;
-  // Nothing left to fall back to, so a draft: the sidebar is never a dead end.
-  if (movedTo === '') {
-    useSessionStore.getState().addSession();
-    return;
-  }
-  // The neighbour's conversation is not on screen yet, so it is asked for the way
-  // a click asks. Pointing the view at it alone would show it as one that nothing
-  // was ever said in.
-  useSessionStore.getState().select(movedTo);
-}
-
-// Whether a selector offers a model reference.
-function offers(options: ModelOptions, value: string): boolean {
-  return options.groups.some((group) =>
-    group.choices.some((choice) => choice.value === value),
-  );
-}
-
-// Writes a session's model selector, by this client's own id.
-//
-// A switch can be in flight while the view moves to another session, so the row
-// is matched on the id it was read with rather than on whichever is active when
-// the reply lands.
-function setModelOf(localId: string, model: ModelOptions | null) {
-  useSessionStore.setState((s) => ({
-    sessions: s.sessions.map((sess) =>
-      sess.id === localId ? { ...sess, model } : sess,
-    ),
-  }));
-}
-
-// Writes a session's thinking selector, by this client's own id. Null when the
-// selected model declares no control, which is what the agent reports after a
-// switch to such a model.
-function setThinkingOf(localId: string, thinking: ThinkingOptions | null) {
-  useSessionStore.setState((s) => ({
-    sessions: s.sessions.map((sess) =>
-      sess.id === localId ? { ...sess, thinking } : sess,
-    ),
-  }));
-}
-
-// Records the catalog version a session's selectors were read from.
-function setOptionsVersionOf(localId: string, version: number) {
-  useSessionStore.setState((s) => ({
-    sessions: s.sessions.map((sess) =>
-      sess.id === localId ? { ...sess, optionsVersion: version } : sess,
-    ),
-  }));
-}
-
-// Writes a session's sandbox mode, by this client's own id.
-function setSandboxModeOf(
-  localId: string,
-  sandboxMode: SandboxModeOptions | null,
-) {
-  useSessionStore.setState((s) => ({
-    sessions: s.sessions.map((sess) =>
-      sess.id === localId ? { ...sess, sandboxMode } : sess,
-    ),
-  }));
-}
-
-// The failure a turn carries, with the code kept apart from the sentence.
-function turnErrorOf(err: unknown): TurnError {
-  if (err instanceof RpcFailure) return { code: err.code, message: err.detail };
-  return { message: err instanceof Error ? err.message : String(err) };
-}
-
-function closeTurn(
-  sessionId: string,
-  turnId: string,
-  endReason: TurnEndReason,
-  error?: TurnError,
-) {
-  useSessionStore.setState((s) => ({
-    sessions: s.sessions.map((sess) => {
-      if (sess.id !== sessionId) return sess;
-      return {
-        ...sess,
-        turns: sess.turns.map((tt) =>
-          tt.id === turnId
-            ? {
-                ...tt,
-                endReason,
-                endedAt: Date.now(),
-                ...(error ? { error } : {}),
-              }
-            : tt,
-        ),
-        updatedAt: Date.now(),
-      };
-    }),
-    // A turn that ends while its session is off screen finished unwatched, and
-    // the sidebar holds a dot for it until the session is opened. One the user
-    // sat through to the end needs no mark.
-    unreadIds:
-      s.activeId === sessionId || s.unreadIds.includes(sessionId)
-        ? s.unreadIds
-        : [...s.unreadIds, sessionId],
-  }));
-  // The text a turn produces reaches the log only when it closes, so a repair
-  // that saw a gap during this turn waited for it to end.
-  const backendId =
-    useSessionStore.getState().sessions.find((s) => s.id === sessionId)
-      ?.backendId ?? null;
-  if (backendId !== null && takeRepairPending(backendId)) {
-    requestRepair(backendId);
-  }
-  // A finished turn releases the first waiting follow-up as its own turn; that
-  // turn's close releases the next, so the queue drains in arrival order.
-  queueMicrotask(() => flushFollowups(sessionId));
-}
-
-// Applies the turn ends a `session/load` response reported, matched on the
-// agent's own turn ids. A turn the response leaves out is one the agent is still
-// running, so it stays open. The session's `updatedAt` is left alone: this is a
-// conversation from the past, and stamping it now would make a stale row read as
-// "just now". A turn the replay opens after this runs is closed the same way
-// as it opens — see `rememberReplayTurnEnds`.
-function closeReplayedTurns(sessionId: string, turns: LoadedTurnEnd[]) {
-  if (turns.length === 0) return;
-  const ended = new Map(turns.map((turn) => [turn.turnId, turn]));
-  useSessionStore.setState((s) => ({
-    sessions: s.sessions.map((session) => {
-      if (session.id !== sessionId) return session;
-      let changed = false;
-      const nextTurns = session.turns.map((turn) => {
-        const end =
-          turn.backendTurnId === undefined
-            ? undefined
-            : ended.get(turn.backendTurnId);
-        if (end === undefined || turn.endReason !== undefined) return turn;
-        changed = true;
-        // The sentence arrives with the reason, so a reloaded failure carries
-        // the same text a live one does.
-        return {
-          ...turn,
-          endReason: end.endReason,
-          endedAt: Date.now(),
-          ...(end.error !== undefined ? { error: { message: end.error } } : {}),
-        };
-      });
-      return changed ? { ...session, turns: nextTurns } : session;
-    }),
-  }));
-}
-
-// Hand the oldest waiting follow-up of a session to a new turn. One message per
-// turn: the rest stay queued until that turn closes.
-function flushFollowups(sessionId: string) {
-  const state = useSessionStore.getState();
-  const session = state.sessions.find((s) => s.id === sessionId);
-  if (!session) return;
-  const queue = session.followups ?? [];
-  if (queue.length === 0) return;
-  if (state.reopeningCount > 0 || isBusy(session)) return;
-  useSessionStore.setState((s) => ({
-    sessions: s.sessions.map((sess) =>
-      sess.id === sessionId ? { ...sess, followups: queue.slice(1) } : sess,
-    ),
-  }));
-  state.sendTurn(queue[0], sessionId);
-}
