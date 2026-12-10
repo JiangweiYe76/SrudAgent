@@ -2,7 +2,8 @@ import { toast } from 'sonner';
 import type { Session } from '../types';
 import type { Json } from '../acp';
 import { t } from '../i18n';
-import { isBusy, startLoad, useSessionStore } from '../sessionStore';
+import { isBusy, useSessionStore } from '../sessionStore';
+import { startLoad } from './lifecycle';
 import { applyUpdate } from './update';
 
 // ---------------------------------------------------------------------------
