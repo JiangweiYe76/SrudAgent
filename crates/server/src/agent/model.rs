@@ -142,15 +142,6 @@ impl Agent {
         context_size(self.providers.as_ref(), &self.sessions, id)
     }
 
-    /// The provider and model a session runs on, as the model itself reads it.
-    ///
-    /// `None` when the host configured no providers, the session names no model,
-    /// or the reference no longer resolves — in each case there is no label the
-    /// environment block could honestly carry.
-    pub(super) fn model_label(&self, id: &SessionId) -> Option<String> {
-        model_label(self.providers.as_ref(), &self.sessions, id)
-    }
-
     /// The model selector, as this session should be offered it.
     ///
     /// `None` when the host configured no providers: an agent with one fixed

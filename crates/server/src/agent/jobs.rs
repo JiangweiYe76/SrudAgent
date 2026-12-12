@@ -73,12 +73,7 @@ impl Agent {
         let hub = self.hub.clone();
         let session_id = session_id.clone();
         let wake = Wake {
-            sessions: std::sync::Arc::clone(&self.sessions),
-            hub: self.hub.clone(),
-            tools: std::sync::Arc::clone(&self.tools),
-            model: self.model.clone(),
-            providers: self.providers.clone(),
-            active_sinks: std::sync::Arc::clone(&self.active_sinks),
+            runtime: self.turn_runtime(),
             prompt_gate: std::sync::Arc::clone(&self.prompt_gate),
             shutting_down: std::sync::Arc::clone(&self.shutting_down),
             session_id: session_id.clone(),

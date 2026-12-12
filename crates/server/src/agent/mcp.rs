@@ -143,16 +143,6 @@ impl Agent {
     pub(super) fn tools_for(&self, id: &SessionId) -> Arc<ToolRegistry> {
         tools_for(&self.sessions, &self.tools, id)
     }
-
-    /// What a session's servers say about themselves, as instruction blocks.
-    ///
-    /// One `## <server>` section per server that said anything, all under a
-    /// single `# MCP servers` heading: each note is a paragraph of its own, so a
-    /// flat list would run them together. Empty when no server said anything —
-    /// a heading with no server under it is text the model reads for nothing.
-    pub(super) fn mcp_sections(&self, id: &SessionId) -> Vec<prompt::Section> {
-        mcp_sections(&self.sessions, id)
-    }
 }
 
 /// The tools a session runs with, resolved without holding the agent.
@@ -765,7 +755,7 @@ mod tests {
         let id = SessionId::new(reply["sessionId"].as_str().expect("an id").to_owned());
         assert_eq!(mcp_phase(&agent, &id).await, McpPhase::Ready);
 
-        let sections = agent.mcp_sections(&id);
+        let sections = mcp_sections(&agent.sessions, &id);
 
         assert_eq!(sections.len(), 1, "one block, however many servers spoke");
         assert_eq!(sections[0].title, "MCP servers");
@@ -782,7 +772,7 @@ mod tests {
         let id = new_session(&agent).await;
 
         assert!(
-            agent.mcp_sections(&id).is_empty(),
+            mcp_sections(&agent.sessions, &id).is_empty(),
             "a heading with no server under it is text read for nothing"
         );
     }

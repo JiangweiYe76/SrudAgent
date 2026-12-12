@@ -88,9 +88,9 @@ mod mcp_admin;
 mod methods;
 mod mode;
 mod model;
-mod plan;
 mod provider;
 mod restore;
+mod runtime;
 mod session;
 mod skills;
 #[cfg(test)]
