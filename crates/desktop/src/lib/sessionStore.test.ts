@@ -1519,6 +1519,38 @@ describe('sessionStore live path', () => {
     });
   });
 
+  it('replaces a call object when an update changes it', async () => {
+    // The card is memoized on the call object. An update that mutated that
+    // object in place would leave the memoized card showing the old pending
+    // state, however many times the turn re-rendered.
+    const { useSessionStore, fire } = await boot();
+    useSessionStore.getState().sendTurn('hi');
+    await vi.waitFor(() => {
+      expect(
+        useSessionStore.getState().sessions.some((s) => s.backendId !== null),
+      ).toBe(true);
+    });
+    const active = () => {
+      const state = useSessionStore.getState();
+      return state.sessions.find((s) => s.id === state.activeId)!;
+    };
+
+    fire({ sessionUpdate: 'tool_call', toolCallId: 'tc1', title: 'write' });
+    const before = active().turns[0].steps[0].toolCalls[0];
+
+    fire({
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'tc1',
+      status: 'in_progress',
+      rawInput: { path: 'x.rs' },
+    });
+    const after = active().turns[0].steps[0].toolCalls[0];
+
+    expect(after).not.toBe(before);
+    expect(after.pending).toBe(false);
+    expect(after.args).toBe('{"path":"x.rs"}');
+  });
+
   it('carries a call title and its diffs through to the settled result', async () => {
     // The settling update replaces the content collection and so re-sends the
     // blocks alongside the output text; the row needs the title and the diffs
@@ -1837,7 +1869,7 @@ describe('sessionStore live path', () => {
         { type: 'content', content: { type: 'text', text: 'file.txt' } },
       ],
     });
-    expect(steps[0].toolCalls[0].result).toBe('file.txt');
+    expect(active().turns[0].steps[0].toolCalls[0].result).toBe('file.txt');
 
     prompt.resolve({ stopReason: 'cancelled' });
     await vi.waitFor(() => {

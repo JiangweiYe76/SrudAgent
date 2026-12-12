@@ -1,6 +1,6 @@
 import { parseSessionOptions } from '../acp';
 import type { Json, LoadedTurnEnd } from '../acp';
-import type { Session, Step, ToolCall, Turn, UsageState } from '../types';
+import type { Session, Step, Turn, UsageState } from '../types';
 import { uid } from './ids';
 import {
   contextKindOf,
@@ -16,15 +16,6 @@ import {
   toolCallFields,
   turnIdOf,
 } from './parse';
-
-// The call with this id, wherever it is among the steps.
-function findCall(steps: Step[], id: string): ToolCall | undefined {
-  for (const step of steps) {
-    const call = step.toolCalls.find((c) => c.id === id);
-    if (call) return call;
-  }
-  return undefined;
-}
 
 /**
  * The step the agent numbered, creating it when this update is its first.
@@ -356,52 +347,62 @@ export function applyUpdate(
       }
     } else if (kind === 'tool_call') {
       const id = String(update.toolCallId ?? uid('tc'));
-      const existing = findCall(steps, id);
+      const fields = toolCallFields(update, id);
       // A call that is already on screen is being described further, not added:
-      // the agent announces a tool before the model has written its arguments,
-      // and an agent that sends the whole call twice must not produce two rows.
-      if (existing) {
-        Object.assign(existing, toolCallFields(update, id));
-        return null;
+      // the agent announces a tool before the model has written its arguments.
+      // Replacing the object rather than assigning into it is what lets the
+      // memoized card see that its call changed.
+      let described = false;
+      for (const step of steps) {
+        const index = step.toolCalls.findIndex((c) => c.id === id);
+        if (index >= 0) {
+          step.toolCalls[index] = { ...step.toolCalls[index], ...fields };
+          described = true;
+          break;
+        }
       }
-      const call = toolCallFields(update, id);
-      if (stepIndex !== null) {
-        stepFor(steps, stepIndex).toolCalls.push(call);
-      } else if (last) {
-        // The call belongs to the current step — one sampling streams its text
-        // then issues its calls. Only a fresh turn (no step yet) opens a new one.
-        last.toolCalls.push(call);
-      } else {
-        steps.push({ id: uid('st'), assistantText: '', toolCalls: [call] });
+      if (!described) {
+        if (stepIndex !== null) {
+          stepFor(steps, stepIndex).toolCalls.push(fields);
+        } else if (last) {
+          // The call belongs to the current step — one sampling streams its text
+          // then issues its calls. Only a fresh turn (no step yet) opens a new one.
+          last.toolCalls.push(fields);
+        } else {
+          steps.push({ id: uid('st'), assistantText: '', toolCalls: [fields] });
+        }
       }
     } else if (kind === 'tool_call_update') {
       const callId = String(update.toolCallId ?? '');
       let matched = false;
       for (const step of steps) {
-        const tc = step.toolCalls.find((c) => c.id === callId);
-        if (tc) {
-          // An update that arrives at all means the agent has moved past naming
-          // the call, whether or not it says where it moved to.
-          if (!isPending(update)) tc.pending = false;
-          if (update.rawInput !== undefined)
-            tc.args = JSON.stringify(update.rawInput);
-          if (typeof update.title === 'string') tc.title = update.title;
-          const diffs = diffsOf(update);
-          if (diffs) tc.diffs = diffs;
-          const images = imagesOf(update);
-          if (images) tc.images = images;
-          tc.result = resultOf(update);
-          // The backend states whether the tool failed rather than leaving it to
-          // be read off the text, which the UI needs before it can render
-          // anything.
-          const raw = update.rawOutput as Json | undefined;
-          tc.isError =
-            raw !== null && typeof raw === 'object' && 'is_error' in raw
-              ? Boolean((raw as Json).is_error)
-              : undefined;
-          matched = true;
-          break;
-        }
+        const index = step.toolCalls.findIndex((c) => c.id === callId);
+        if (index < 0) continue;
+        // Copied before it is changed: the card is memoized on the call object,
+        // so an update that mutated it in place would never be drawn.
+        const tc = { ...step.toolCalls[index] };
+        // An update that arrives at all means the agent has moved past naming
+        // the call, whether or not it says where it moved to.
+        if (!isPending(update)) tc.pending = false;
+        if (update.rawInput !== undefined)
+          tc.args = JSON.stringify(update.rawInput);
+        if (typeof update.title === 'string') tc.title = update.title;
+        const diffs = diffsOf(update);
+        if (diffs) tc.diffs = diffs;
+        const images = imagesOf(update);
+        if (images) tc.images = images;
+        tc.result = resultOf(update);
+        // The backend states whether the tool failed rather than leaving it to
+        // be read off the text, which the UI needs before it can render
+        // anything.
+        const raw = update.rawOutput as Json | undefined;
+        tc.isError =
+          raw !== null && typeof raw === 'object' && 'is_error' in raw
+            ? Boolean((raw as Json).is_error)
+            : undefined;
+        step.toolCalls[index] = tc;
+        matched = true;
+        break;
       }
       if (!matched) return null;
     } else {
