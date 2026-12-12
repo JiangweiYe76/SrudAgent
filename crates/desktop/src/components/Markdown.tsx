@@ -259,6 +259,10 @@ function Image({
       className="markdown-image"
       decoding="async"
       loading="lazy"
+      // Bytes the webview will not decode — a mislabelled file, a truncated
+      // one — leave an empty frame that reads as a picture with nothing in it.
+      // The alt text is the honest result.
+      onError={() => setFailed(true)}
     />
   );
 }

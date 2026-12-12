@@ -120,7 +120,11 @@ impl Tool for ReadImageTool {
 }
 
 /// The MIME type a supported image's signature declares.
-fn media_type(bytes: &[u8]) -> Option<&'static str> {
+///
+/// The signature is what a file is; an extension is only what it is called. The
+/// desktop host reads this too, so a file handed to the webview is labelled by
+/// its bytes rather than by its name.
+pub fn media_type(bytes: &[u8]) -> Option<&'static str> {
     let png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
     if bytes.starts_with(&png) {
         return Some("image/png");

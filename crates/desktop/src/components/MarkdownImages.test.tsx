@@ -118,4 +118,20 @@ describe('Markdown image destinations', () => {
 
     expect(bridge.readImageFile).not.toHaveBeenCalled();
   });
+
+  // A file the host hands over but the webview cannot decode would otherwise
+  // stay on screen as an empty frame, indistinguishable from a picture that is
+  // simply dark.
+  it('shows the alt text when the image will not decode', async () => {
+    await render('![shot](/home/me/a.png)');
+
+    const image = container.querySelector('img');
+    expect(image).not.toBeNull();
+    act(() => {
+      image!.dispatchEvent(new Event('error'));
+    });
+
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.textContent).toContain('shot');
+  });
 });

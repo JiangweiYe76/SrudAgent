@@ -464,7 +464,7 @@ fn read_image_file(
         };
         path = std::path::PathBuf::from(base).join(path);
     }
-    let Some(mime) = image_mime(&path) else {
+    let Some(declared) = image_mime(&path) else {
         return Err(ImageReadError::unreadable());
     };
     let size = std::fs::metadata(&path)
@@ -475,7 +475,12 @@ fn read_image_file(
     }
     let bytes = std::fs::read(&path).map_err(|_| ImageReadError::unreadable())?;
     Ok(ImageFile {
-        mime: mime.to_owned(),
+        // The extension is what lets the file be read at all; the bytes are what
+        // it is. A `.png` holding a WebP would otherwise be handed to the
+        // webview as a type it cannot decode, and drawn as an empty frame.
+        mime: srud_core::tools::read_image::media_type(&bytes)
+            .unwrap_or(declared)
+            .to_owned(),
         data: base64::engine::general_purpose::STANDARD.encode(bytes),
     })
 }
@@ -974,6 +979,22 @@ mod tests {
         assert!(is_image_path(std::path::Path::new("/home/me/a.PNG")));
         assert!(!is_image_path(std::path::Path::new("/home/me/notes.txt")));
         assert!(!is_image_path(std::path::Path::new("a.png")));
+    }
+
+    #[test]
+    fn an_image_is_labelled_by_its_bytes_not_its_name() {
+        let dir = std::env::temp_dir().join(format!("srud-image-type-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("fixture directory");
+        let path = dir.join("shot.png");
+        // A JPEG body under a `.png` name: the name is what allows the read, the
+        // signature is what the file is.
+        std::fs::write(&path, [0xff, 0xd8, 0xff, 0x00]).expect("fixture image");
+
+        let Ok(image) = read_image_file(path.display().to_string(), 1024, None) else {
+            panic!("the extension lets it be read");
+        };
+
+        assert_eq!(image.mime, "image/jpeg");
     }
 
     /// The real end-to-end path with live model credentials from the
