@@ -1,0 +1,292 @@
+//! Running one turn: the services it needs, the inputs resolved from the
+//! session, and the gate that keeps a session to one turn at a time.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use srud_core::agent::AgentProfile;
+use srud_core::client::ModelClient;
+use srud_core::prompt;
+use srud_core::session::Session;
+use srud_core::session_store::SessionLogWriter;
+use srud_core::tools::{ToolPolicy, ToolRegistry};
+use srud_core::types::TurnInput;
+use srud_protocol::acp::{AcpError, SessionId};
+use srud_protocol::error::{INTERNAL_ERROR, SESSION_BUSY};
+
+use super::mcp::{mcp_sections, tools_for};
+use super::model::{context_size, model_label, resolve_client};
+use super::{session_not_found, Agent, ModelProviders};
+use crate::events::{EventHub, TurnSink};
+use crate::sessions::SessionManager;
+
+/// The services one turn runs against.
+///
+/// Cloned rather than borrowed from [`Agent`], so a turn can outlive the call
+/// that started it — the job watcher starts one from its own task.
+#[derive(Clone)]
+pub(super) struct TurnRuntime {
+    pub(super) sessions: Arc<SessionManager>,
+    pub(super) hub: EventHub,
+    pub(super) tools: Arc<ToolRegistry>,
+    pub(super) tool_policy: ToolPolicy,
+    pub(super) model: Option<Arc<dyn ModelClient>>,
+    pub(super) providers: Option<ModelProviders>,
+    pub(super) active_sinks: Arc<Mutex<HashMap<SessionId, TurnSink>>>,
+}
+
+impl TurnRuntime {
+    /// Resolves what one turn is configured with.
+    ///
+    /// Read after the session's servers have settled: what a server contributes
+    /// to the tool set and to the instruction is only known once it has
+    /// connected, and the first turn waits for it.
+    fn plan(&self, id: &SessionId) -> TurnPlan {
+        let mut profile = self
+            .sessions
+            .profile(id, &self.tool_policy)
+            .unwrap_or_default();
+        profile
+            .instructions
+            .extend(mcp_sections(&self.sessions, id));
+        TurnPlan {
+            profile,
+            tools: tools_for(&self.sessions, &self.tools, id),
+            model_label: model_label(self.providers.as_ref(), &self.sessions, id),
+        }
+    }
+
+    /// Resolves the handles one turn runs on.
+    ///
+    /// The session and its log are looked up together, so a turn cannot record
+    /// against another session's log. The client is resolved here rather than at
+    /// the model call: a prompt with no model to run on is not a turn, and a
+    /// session named by one would be named after a message that never ran.
+    pub(super) fn turn_run(&self, id: &SessionId) -> Result<TurnRun, AcpError> {
+        let (session, log) = self
+            .sessions
+            .with_log(id)
+            .ok_or_else(|| session_not_found(id))?;
+        let profile = self
+            .sessions
+            .profile(id, &self.tool_policy)
+            .ok_or_else(|| session_not_found(id))?;
+        let thinking = self.sessions.thinking(id);
+        let client = resolve_client(
+            self.model.as_ref(),
+            self.providers.as_ref(),
+            profile.model.as_deref(),
+            thinking.as_deref(),
+        )?;
+        Ok(TurnRun {
+            runtime: self.clone(),
+            session_id: id.clone(),
+            session,
+            log,
+            client,
+        })
+    }
+}
+
+/// What one turn is configured with, resolved from the session.
+///
+/// The profile is the agent's definition for this session: the instruction
+/// blocks its servers contribute, the model it runs on, and the policy its
+/// tools were kept under. `tools` is the resolved set that policy produced, so
+/// a turn does not have to assemble it again.
+pub(super) struct TurnPlan {
+    /// The agent definition this turn runs.
+    pub profile: AgentProfile,
+    /// The tools this turn may call.
+    pub tools: Arc<ToolRegistry>,
+    /// The model as the model itself reads it.
+    pub model_label: Option<String>,
+}
+
+impl TurnPlan {
+    /// The instruction blocks this turn's profile contributes.
+    #[must_use]
+    pub fn sections(&self) -> &[prompt::Section] {
+        &self.profile.instructions
+    }
+}
+
+/// What one turn is asked to do once its session and sink are bound.
+pub(super) struct TurnRequest {
+    /// What the model answers.
+    pub input: TurnInput,
+    /// The history mark this turn answers, when its input is already recorded.
+    pub opening: Option<usize>,
+    /// Whether this turn answers background job completions.
+    pub wake: bool,
+}
+
+/// The handles a turn runs on, before its sink is bound.
+pub(super) struct TurnRun {
+    runtime: TurnRuntime,
+    session_id: SessionId,
+    session: Arc<Session>,
+    log: Arc<SessionLogWriter>,
+    client: Arc<dyn ModelClient>,
+}
+
+impl TurnRun {
+    /// The session this turn runs on.
+    #[must_use]
+    pub fn session(&self) -> &Arc<Session> {
+        &self.session
+    }
+
+    /// The log this turn records into.
+    #[must_use]
+    pub fn log(&self) -> &Arc<SessionLogWriter> {
+        &self.log
+    }
+
+    /// Binds the turn's sink and marks the session busy.
+    ///
+    /// The sink is what a steer is announced through, so it is in place before
+    /// anything of the turn goes out. Binding is also the gate: a second turn
+    /// for the same session is refused here, before it can change state.
+    pub fn bind(self) -> Result<BoundTurn, AcpError> {
+        let sink = self.runtime.hub.sink_for(
+            self.session.id(),
+            context_size(
+                self.runtime.providers.as_ref(),
+                &self.runtime.sessions,
+                &self.session_id,
+            ),
+        );
+        let mut sinks = self
+            .runtime
+            .active_sinks
+            .lock()
+            .expect("active sinks lock poisoned");
+        if sinks.contains_key(&self.session_id) {
+            return Err(AcpError::new(
+                SESSION_BUSY,
+                "session already has an active turn",
+            ));
+        }
+        sinks.insert(self.session_id.clone(), sink.clone());
+        drop(sinks);
+        Ok(BoundTurn { run: self, sink })
+    }
+}
+
+/// A turn whose sink is bound.
+pub(super) struct BoundTurn {
+    run: TurnRun,
+    sink: TurnSink,
+}
+
+impl BoundTurn {
+    /// The session this turn runs on.
+    #[must_use]
+    pub fn session(&self) -> &Arc<Session> {
+        self.run.session()
+    }
+
+    /// The log this turn records into.
+    #[must_use]
+    pub fn log(&self) -> &Arc<SessionLogWriter> {
+        self.run.log()
+    }
+
+    /// The sink the turn's events go through.
+    #[must_use]
+    pub fn sink(&self) -> &TurnSink {
+        &self.sink
+    }
+
+    /// Runs the turn and reports why it stopped.
+    ///
+    /// The inputs are resolved once, before the turn starts: a `session/load`
+    /// that lands while it runs replaces the session's set, and the turn keeps
+    /// the one it was asked to run with.
+    pub async fn run(self, request: TurnRequest) -> Result<srud_core::turn::TurnResult, AcpError> {
+        let plan = self.run.runtime.plan(&self.run.session_id);
+        let result = srud_core::turn::run_turn_with(
+            &self.run.session,
+            request.input,
+            srud_core::TurnOptions {
+                opening: request.opening,
+                sections: plan.sections(),
+                model: plan.model_label.as_deref(),
+                wake: request.wake,
+            },
+            self.run.client.as_ref(),
+            plan.tools.as_ref(),
+            self.run.log.as_ref(),
+            &self.sink,
+        )
+        .await;
+        result.map_err(turn_error)
+    }
+}
+
+impl Drop for BoundTurn {
+    fn drop(&mut self) {
+        self.run
+            .runtime
+            .active_sinks
+            .lock()
+            .expect("active sinks lock poisoned")
+            .remove(&self.run.session_id);
+    }
+}
+
+/// The protocol error a turn that could not run reports.
+fn turn_error(err: srud_core::TurnError) -> AcpError {
+    match err {
+        srud_core::TurnError::Busy => {
+            AcpError::new(SESSION_BUSY, "session already has an active turn")
+        }
+        // Distinct from `Busy`: nothing ran, and the session is still usable —
+        // the log is what refused. Saying "busy" would tell the client to wait
+        // for something that will never start.
+        srud_core::TurnError::Unrecordable(err) => {
+            AcpError::new(INTERNAL_ERROR, format!("cannot record this turn: {err}"))
+        }
+    }
+}
+
+impl Agent {
+    /// The services a turn runs against, cloned from this agent.
+    pub(super) fn turn_runtime(&self) -> TurnRuntime {
+        TurnRuntime {
+            sessions: Arc::clone(&self.sessions),
+            hub: self.hub.clone(),
+            tools: Arc::clone(&self.tools),
+            tool_policy: self.tool_policy.clone(),
+            model: self.model.clone(),
+            providers: self.providers.clone(),
+            active_sinks: Arc::clone(&self.active_sinks),
+        }
+    }
+
+    /// Resolves the handles one turn runs on.
+    pub(super) fn turn_run(&self, session_id: &SessionId) -> Result<TurnRun, AcpError> {
+        self.turn_runtime().turn_run(session_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::support::{initialize, new_session, scripted};
+
+    #[tokio::test]
+    async fn a_plan_carries_the_session_tools_and_its_empty_definition() {
+        let agent = Agent::new(scripted(Vec::new()), crate::standard_tools());
+        initialize(&agent).await;
+        let session_id = new_session(&agent).await;
+
+        let plan = agent.turn_runtime().plan(&session_id);
+
+        assert!(plan.tools.contains("read"), "the agent's tools are used");
+        assert_eq!(plan.profile.model, None, "no model was chosen");
+        assert!(plan.profile.instructions.is_empty(), "no server spoke");
+        assert!(plan.sections().is_empty());
+    }
+}

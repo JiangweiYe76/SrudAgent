@@ -90,6 +90,7 @@ mod mode;
 mod model;
 mod provider;
 mod restore;
+mod runtime;
 mod session;
 mod skills;
 #[cfg(test)]

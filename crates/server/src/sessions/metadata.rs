@@ -1,5 +1,6 @@
 //! Session metadata: title, model, thinking, sandbox, and tools.
 
+use srud_core::agent::AgentProfile;
 use srud_core::sandbox::SandboxLevel;
 use srud_core::session_event::SessionEvent;
 use srud_core::session_log::{RecordError, SessionLog};
@@ -132,6 +133,26 @@ impl SessionManager {
             .expect("session map lock poisoned")
             .get(id.0.as_ref())
             .and_then(|tracked| tracked.model.clone())
+    }
+
+    /// The agent definition this session runs.
+    ///
+    /// The model is whatever the session last chose, and the tool policy is the
+    /// one its tools were prepared under, falling back to `agent_policy` for a
+    /// session that was never prepared. Instruction blocks are empty: a session
+    /// has no static role instructions of its own.
+    #[must_use]
+    pub fn profile(&self, id: &SessionId, agent_policy: &ToolPolicy) -> Option<AgentProfile> {
+        let sessions = self.sessions.lock().expect("session map lock poisoned");
+        let tracked = sessions.get(id.0.as_ref())?;
+        Some(AgentProfile {
+            instructions: Vec::new(),
+            model: tracked.model.clone(),
+            tools: tracked
+                .tool_policy
+                .clone()
+                .unwrap_or_else(|| agent_policy.clone()),
+        })
     }
 
     /// Sets the thinking level a session sends, returning whether it existed.
