@@ -7,6 +7,7 @@
 //! # Layout
 //!
 //! - [`types`] — the vocabulary: [`Op`], [`Event`], [`ResponseItem`].
+//! - [`agent`] — the static description of an agent.
 //! - [`session`] — session state and the active turn control block.
 //! - [`context`] — the env-context block recorded ahead of each turn.
 //! - [`jobs`] — background work that outlives the tool call that started it.
@@ -19,6 +20,7 @@
 //! - [`compact`] — replacing a session's history with a summary of it.
 //! - [`turn`] — the turn loop that ties everything together.
 
+pub mod agent;
 pub mod client;
 pub mod compact;
 pub mod context;
@@ -37,6 +39,7 @@ pub mod types;
 pub use srud_sandbox as sandbox;
 pub use srud_sandbox::{BoundedPolicy, SandboxLevel, SandboxPolicy, SandboxUnavailable};
 
+pub use agent::AgentProfile;
 pub use jobs::{
     InvalidJobId, JobBoard, JobEnd, JobEvent, JobHandle, JobId, JobKind, JobOutput, JobStatus,
     JobSummary, OutputRead,
