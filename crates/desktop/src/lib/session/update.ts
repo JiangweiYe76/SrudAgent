@@ -7,6 +7,7 @@ import {
   diffsOf,
   discardedTurn,
   imageOf,
+  imagesOf,
   isPending,
   resultOf,
   srudMeta,
@@ -387,6 +388,8 @@ export function applyUpdate(
           if (typeof update.title === 'string') tc.title = update.title;
           const diffs = diffsOf(update);
           if (diffs) tc.diffs = diffs;
+          const images = imagesOf(update);
+          if (images) tc.images = images;
           tc.result = resultOf(update);
           // The backend states whether the tool failed rather than leaving it to
           // be read off the text, which the UI needs before it can render

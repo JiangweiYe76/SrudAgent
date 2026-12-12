@@ -48,6 +48,22 @@ export function resultOf(update: Json): string {
   return update.rawOutput === undefined ? '' : JSON.stringify(update.rawOutput);
 }
 
+// The images a tool_call_update reports, in result order.
+//
+// ACP wraps each content block in a `content` entry, so a block is read flat
+// as well as nested. Returns null when the update carries no content
+// collection at all: absent means "leave what is there", an empty list means
+// "the call reports no images".
+export function imagesOf(update: Json): Attachment[] | null {
+  const items = update.content as Json[] | undefined;
+  if (!Array.isArray(items)) return null;
+  return items
+    .map(
+      (item) => imageOf(item) ?? imageOf((item as Json | undefined)?.content),
+    )
+    .filter((image): image is Attachment => image !== null);
+}
+
 // The file changes a tool call reports from its content blocks.
 //
 // Returns null when the update carries no content collection at all: ACP

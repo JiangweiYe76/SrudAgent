@@ -227,6 +227,8 @@ describe('ChatInput', () => {
     expect(invoke).toHaveBeenCalledWith('read_image_file', {
       path: '/home/me/a shot.png',
       limit: 10 * 1024 * 1024,
+      // A paste has no session behind it, so nothing resolves a relative path.
+      base: null,
     });
   });
 

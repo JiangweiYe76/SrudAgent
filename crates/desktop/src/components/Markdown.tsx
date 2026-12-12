@@ -4,10 +4,15 @@ import {
   useContext,
   useEffect,
   useRef,
+  useState,
   type ComponentProps,
   type ReactNode,
 } from 'react';
-import ReactMarkdown, { type Components } from 'react-markdown';
+import ReactMarkdown, {
+  defaultUrlTransform,
+  type Components,
+  type UrlTransform,
+} from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
@@ -19,6 +24,8 @@ import rehypeSourceOffsets, {
   rememberMarkdownSource,
 } from '@/lib/markdownSource';
 import remarkDisplayMath from '@/lib/remarkDisplayMath';
+import remarkImagePaths from '@/lib/remarkImagePaths';
+import { directImageSrc, markdownImageSrc } from '@/lib/markdownImages';
 import { t } from '@/lib/i18n';
 import { Mermaid } from '@/components/Mermaid';
 import { CodeBlockBar } from '@/components/CodeBlockBar';
@@ -158,10 +165,113 @@ function Link({
   );
 }
 
+/**
+ * The directory a message's relative image paths resolve against.
+ *
+ * How a session works in one directory and an answer may name a file in it. It
+ * travels on context because the Markdown components are built once, at module
+ * scope, rather than per render — see `Streaming` for why that matters.
+ */
+const ImageBase = createContext<string | null>(null);
+
+/**
+ * Supplies the directory Markdown image paths resolve against.
+ *
+ * `null` — the default — renders only remote and inline images, which is right
+ * for text that is not part of a session.
+ */
+export function MarkdownImageBase({
+  base,
+  children,
+}: {
+  base: string | null;
+  children: ReactNode;
+}) {
+  return <ImageBase.Provider value={base}>{children}</ImageBase.Provider>;
+}
+
+/**
+ * An image named by a message.
+ *
+ * The destination is resolved before it reaches `<img>`: a remote or `data:`
+ * URL is used as it is, and a local path is read through the host, which is the
+ * only side that can open one. Until it resolves the alt text stands in, so the
+ * reader learns what the image was without a broken box; a path that resolves
+ * to nothing keeps the alt text rather than an empty frame.
+ */
+function Image({
+  src,
+  alt,
+  title,
+}: {
+  src?: string;
+  alt?: string;
+  title?: string;
+}) {
+  const base = useContext(ImageBase);
+  // A remote or inline destination is ready immediately, so it is shown on the
+  // first render; a local path has to be read first and starts as the alt text.
+  const [url, setUrl] = useState<string | null>(() =>
+    src ? directImageSrc(src) : null,
+  );
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (!src) {
+      setFailed(true);
+      return;
+    }
+    const direct = directImageSrc(src);
+    let live = true;
+    setUrl(direct);
+    setFailed(false);
+    // Nothing to resolve: the destination is already loadable.
+    if (direct !== null) return;
+    void markdownImageSrc(src, base).then((resolved) => {
+      if (!live) return;
+      if (resolved === null) setFailed(true);
+      else setUrl(resolved);
+    });
+    return () => {
+      live = false;
+    };
+  }, [src, base]);
+
+  if (failed) {
+    return (
+      <span
+        className="markdown-image-missing"
+        role="img"
+        aria-label={alt ?? src}
+      >
+        {alt?.trim() || src}
+      </span>
+    );
+  }
+  if (url === null) {
+    return <span className="markdown-image-missing">{alt ?? ''}</span>;
+  }
+  return (
+    <img
+      src={url}
+      alt={alt ?? ''}
+      title={title}
+      className="markdown-image"
+      decoding="async"
+      loading="lazy"
+      // Bytes the webview will not decode — a mislabelled file, a truncated
+      // one — leave an empty frame that reads as a picture with nothing in it.
+      // The alt text is the honest result.
+      onError={() => setFailed(true)}
+    />
+  );
+}
+
 const components: Components = {
   pre: CodeBlock,
   table: TableBlock,
   a: Link,
+  img: Image,
 };
 
 type MarkdownOptions = ComponentProps<typeof ReactMarkdown>;
@@ -170,6 +280,28 @@ type MarkdownOptions = ComponentProps<typeof ReactMarkdown>;
 // The map carries the common grammars plus mermaid.
 const HIGHLIGHT_LANGUAGES = { ...common, mermaid: mermaidLang };
 
+/**
+ * The destinations an image's `src` keeps for the component to resolve.
+ *
+ * The default rule accepts web schemes only, which drops the ways a message
+ * names an image the webview can reach on its own: the `data:` URL an inline
+ * image is written as, the `file:` URL and `computer:` scheme a local file is
+ * written with, and a Windows drive path, whose `C:` reads as a one-letter
+ * protocol. The component reads all of them itself — bytes, a path, a path — so
+ * none of them ever reaches the webview as a URL it would load on its own.
+ * Every other destination keeps the default rule, so a `data:` or `file:`
+ * **link** still stays empty.
+ */
+const KEPT_SRC = /^(data:image\/|computer:|file:)/i;
+
+// A drive path, which the pipeline escapes to `C:%5C…` on the way out.
+const DRIVE_SRC = /^[a-z]:([\\/]|%5c)/i;
+
+const URL_TRANSFORM: UrlTransform = (url, key) => {
+  if (key === 'src' && (KEPT_SRC.test(url) || DRIVE_SRC.test(url))) return url;
+  return defaultUrlTransform(url);
+};
+
 // `remark-math` reads `$$…$$` as display math only when the delimiters sit on
 // their own lines. The extra plugin gives a one-line formula the same centered
 // block instead of leaving it inline.
@@ -177,6 +309,7 @@ const REMARK_PLUGINS: NonNullable<MarkdownOptions['remarkPlugins']> = [
   remarkGfm,
   remarkMath,
   remarkDisplayMath,
+  remarkImagePaths,
 ];
 
 // Order matters: highlighting rewrites tokens into spans, so the lines have to
@@ -231,6 +364,7 @@ export const Markdown = memo(function Markdown({
           remarkPlugins={REMARK_PLUGINS}
           rehypePlugins={REHYPE_PLUGINS}
           components={components}
+          urlTransform={URL_TRANSFORM}
         >
           {children}
         </ReactMarkdown>

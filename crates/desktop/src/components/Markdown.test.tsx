@@ -413,3 +413,78 @@ describe('links', () => {
     expect(html).not.toContain('/etc/passwd');
   });
 });
+
+describe('images', () => {
+  // A destination the webview can load is used as it is; everything else is a
+  // local path, which only the host can read.
+  it('renders a remote image with its own source', () => {
+    const html = render('![shot](https://example.com/shot.png)');
+
+    expect(html).toContain('<img');
+    expect(html).toContain('src="https://example.com/shot.png"');
+  });
+
+  it('renders an inline image from its data URL', () => {
+    const html = render('![shot](data:image/png;base64,AAAA)');
+
+    expect(html).toContain('src="data:image/png;base64,AAAA"');
+  });
+
+  // A local path has to be read through the host, which a static render does
+  // not do; the alt text stands in meanwhile, so the reader learns what the
+  // image was instead of seeing a broken frame.
+  it('shows the alt text while a local path is unresolved', () => {
+    const html = render('![scheduler](screenshots/a.png)');
+
+    expect(html).not.toContain('<img');
+    expect(html).toContain('scheduler');
+  });
+
+  // A `file:` destination is read as the path it names, never emitted as a URL
+  // for the webview to load on its own.
+  it('never emits a file URL for a local path', () => {
+    const html = render('![x](file:///etc/passwd)');
+
+    expect(html).not.toContain('file:///etc/passwd');
+    expect(html).not.toContain('<img');
+  });
+
+  // A model quoting a path it just read writes it as it appears on disk, and
+  // CommonMark would otherwise read the space as the end of the destination.
+  it('reads an image whose path contains spaces', () => {
+    const html = render(
+      '![shot](/home/me/Screenshots/Screenshot From 2026-12-12 12-24-23.png)',
+    );
+
+    // The whole path became an image: the raw markup is gone, and the alt text
+    // stands in until the host has read the file.
+    expect(html).not.toContain('![');
+    expect(html).toContain('markdown-image-missing');
+    expect(html).toContain('shot');
+  });
+
+  it('keeps prose that only looks like an image as text', () => {
+    const html = render('see ![this] and that');
+
+    expect(html).not.toContain('<img');
+  });
+
+  // A local file written in an assistant's own client scheme: the destination
+  // has to survive URL cleaning for the component to read the path inside it.
+  it('treats a computer: destination as a local path', () => {
+    const html = render('![shot](computer:///home/me/Screenshots/a.png)');
+
+    expect(html).not.toContain('![');
+    expect(html).toContain('markdown-image-missing');
+    expect(html).toContain('shot');
+  });
+
+  it('treats a computer: destination with spaces as a local path', () => {
+    const html = render(
+      '![shot](computer:///home/me/Screenshot From 2026-12-12 12-24-23.png)',
+    );
+
+    expect(html).not.toContain('![');
+    expect(html).toContain('markdown-image-missing');
+  });
+});

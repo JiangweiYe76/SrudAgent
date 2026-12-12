@@ -428,6 +428,7 @@ fn repairs(items: &[&SessionEvent], open: &[TurnId]) -> Vec<SessionEvent> {
                         call_id: call_id.clone(),
                         output: unanswered_text(name),
                         is_error: true,
+                        images: Vec::new(),
                     },
                 ))
             }

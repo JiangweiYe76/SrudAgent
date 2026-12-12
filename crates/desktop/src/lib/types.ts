@@ -132,6 +132,13 @@ export interface ToolCall {
    * arguments alone which text it replaced.
    */
   diffs?: ToolDiff[];
+  /**
+   * Images the tool returned beside its text, in result order.
+   *
+   * Kept apart from `result`, which is text: the two arrive as separate content
+   * blocks and are drawn differently.
+   */
+  images?: Attachment[];
   result?: string;
   /**
    * Whether the tool ran and failed.

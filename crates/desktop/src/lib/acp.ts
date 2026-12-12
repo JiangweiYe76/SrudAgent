@@ -501,15 +501,21 @@ export interface ClipboardImage {
   data: string;
 }
 
-// Reads an image file the clipboard named by path. Some Linux clipboards copy
-// a file path rather than the picture itself, and a webview cannot open the
-// file behind that path. `limit` is the largest file worth sending, so an
-// oversized one is refused before it is read.
+// Reads an image file by path. Some Linux clipboards copy a file path rather
+// than the picture itself, and a webview cannot open the file behind that path.
+// `limit` is the largest file worth sending, so an oversized one is refused
+// before it is read. `base` resolves a relative path — which only a message can
+// name — against the directory the session works in.
 export async function readImageFile(
   path: string,
   limit: number,
+  base?: string | null,
 ): Promise<ClipboardImage> {
-  return invoke<ClipboardImage>('read_image_file', { path, limit });
+  return invoke<ClipboardImage>('read_image_file', {
+    path,
+    limit,
+    base: base ?? null,
+  });
 }
 
 // What the system clipboard holds, when the webview cannot see it.

@@ -336,6 +336,7 @@ function App() {
         )}
         <MessageList
           ref={messageList}
+          cwd={active?.cwd}
           turns={active?.turns ?? []}
           compaction={compaction}
           reopening={reopening}

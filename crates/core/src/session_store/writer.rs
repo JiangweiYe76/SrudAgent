@@ -28,6 +28,7 @@ use super::read::{read, ReadLog};
 pub struct SessionLogWriter {
     file: tokio::sync::Mutex<tokio::fs::File>,
     path: PathBuf,
+    attachments: PathBuf,
 }
 
 impl SessionLogWriter {
@@ -52,6 +53,7 @@ impl SessionLogWriter {
 
         Ok(Self {
             file: tokio::sync::Mutex::new(file),
+            attachments: super::attachments::directory_for(&path),
             path,
         })
     }
@@ -76,8 +78,11 @@ impl SessionLogWriter {
     /// rather than swallowed: a log that silently stopped accepting records
     /// would produce a session that looks fine and cannot be recovered.
     pub async fn record(&self, entry: &SessionEvent) -> Result<(), io::Error> {
-        let mut line =
-            serde_json::to_string(&Logged::now(entry.clone())).map_err(io::Error::other)?;
+        // A recorded image is moved into an attachment file first, so the line
+        // written here carries a reference rather than megabytes of base64.
+        let mut entry = entry.clone();
+        super::attachments::offload(&mut entry, &self.attachments).await;
+        let mut line = serde_json::to_string(&Logged::now(entry)).map_err(io::Error::other)?;
         line.push('\n');
 
         // Serialising before taking the lock: nothing here needs the file, and

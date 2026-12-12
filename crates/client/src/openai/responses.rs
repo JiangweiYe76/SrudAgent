@@ -27,14 +27,20 @@ use super::{connect, ClientConfig};
 pub struct ResponsesClient {
     client: Client<OpenAIConfig>,
     model: String,
+    supports_images: bool,
 }
 
 impl ResponsesClient {
     /// Creates a client from explicit settings.
     #[must_use]
     pub fn new(settings: ClientConfig) -> Self {
+        let supports_images = settings.supports_images;
         let (client, model) = connect(settings);
-        Self { client, model }
+        Self {
+            client,
+            model,
+            supports_images,
+        }
     }
 
     /// Creates a client from the environment.
@@ -60,6 +66,7 @@ impl ModelClient for ResponsesClient {
         request: ModelRequest,
         cancel: CancellationToken,
     ) -> Result<ModelStream, ModelError> {
+        let request = super::without_images(request, self.supports_images);
         let sdk_request = to_request(&self.model, &request);
 
         let mut stream = self
@@ -240,10 +247,29 @@ fn to_input_item(item: &ModelRequestItem) -> InputItem {
             caller: None,
             r#async: None,
         })),
-        ModelRequestItem::FunctionCallOutput { call_id, output } => {
+        ModelRequestItem::FunctionCallOutput {
+            call_id,
+            output,
+            images,
+        } => {
+            let output = if images.is_empty() {
+                FunctionCallOutput::Text(output.clone())
+            } else {
+                let mut parts = Vec::with_capacity(images.len() + 1);
+                parts.push(InputContent::InputText(InputTextContent {
+                    text: output.clone(),
+                    prompt_cache_breakpoint: None,
+                }));
+                parts.extend(
+                    images
+                        .iter()
+                        .map(|image| image_content(&image.mime, &image.data)),
+                );
+                FunctionCallOutput::Content(parts)
+            };
             InputItem::Item(Item::FunctionCallOutput(FunctionCallOutputItemParam {
                 call_id: Some(call_id.clone()),
-                output: FunctionCallOutput::Text(output.clone()),
+                output,
                 id: None,
                 status: None,
                 name: None,
@@ -708,6 +734,7 @@ mod tests {
                 ModelRequestItem::FunctionCallOutput {
                     call_id: "c1".into(),
                     output: "contents".into(),
+                    images: Vec::new(),
                 },
             ],
             tools: Vec::new(),

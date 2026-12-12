@@ -397,6 +397,9 @@ impl SessionManager {
         // than held open: a workspace of thousands of files would otherwise
         // hold the delete, and its row, open for as long as it took.
         let _ = tokio::fs::remove_file(&path).await;
+        // The session's images are its own: no other log references this
+        // directory, so it goes with the log rather than being left behind.
+        let _ = tokio::fs::remove_dir_all(srud_core::session_store::attachments_dir(&path)).await;
         prune_empty_log_dirs(&path).await;
         if is_our_workspace(&cwd) && !shared {
             tokio::spawn(async move {

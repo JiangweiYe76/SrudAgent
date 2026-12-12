@@ -41,6 +41,8 @@ async-trait = "0.1"
 async-openai = { version = "0.42", features = ["responses", "chat-completion", "byot"] }
 async-stream = "0.3"
 dotenvy = "0.15"
+base64 = "0.22"
+sha2 = "0.10"
 # The search engine ripgrep itself uses, as a library. Spawning the `rg` binary
 # instead would leave the tool unusable on a machine that has not installed it,
 # and would make its behaviour depend on whichever version that machine carries.

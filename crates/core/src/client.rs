@@ -45,7 +45,12 @@ pub enum ModelRequestItem {
         arguments: String,
     },
     /// Output of a previously made tool call.
-    FunctionCallOutput { call_id: String, output: String },
+    FunctionCallOutput {
+        call_id: String,
+        output: String,
+        /// Images the tool returned beside its text, in result order.
+        images: Vec<crate::types::ImagePart>,
+    },
 }
 
 /// Token counts for one model request, as the provider reported them.

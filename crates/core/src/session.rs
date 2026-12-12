@@ -175,11 +175,8 @@ impl SessionState {
         };
         let mut end = start + 1;
         let mut images = Vec::new();
-        while let Some(ResponseItem::Image { mime, data }) = self.history.get(end) {
-            images.push(ImagePart {
-                mime: mime.clone(),
-                data: data.clone(),
-            });
+        while let Some(ResponseItem::Image { mime, data, .. }) = self.history.get(end) {
+            images.push(ImagePart::inline(mime.clone(), data.clone()));
             end += 1;
         }
         Some((

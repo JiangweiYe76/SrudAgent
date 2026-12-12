@@ -9,6 +9,7 @@ pub mod edit;
 pub mod grep;
 pub mod job;
 pub mod read;
+pub mod read_image;
 pub mod shell;
 pub mod skill;
 pub mod write;
@@ -56,6 +57,9 @@ pub struct ToolOutcome {
     /// File paths the tool touched.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub touched_paths: Vec<String>,
+    /// Images handed back beside the text, in result order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<crate::types::ImagePart>,
 }
 
 impl ToolOutcome {
@@ -66,6 +70,7 @@ impl ToolOutcome {
             output: output.into(),
             is_error: false,
             touched_paths: Vec::new(),
+            images: Vec::new(),
         }
     }
 
@@ -76,6 +81,7 @@ impl ToolOutcome {
             output: output.into(),
             is_error: true,
             touched_paths: Vec::new(),
+            images: Vec::new(),
         }
     }
 
@@ -87,6 +93,13 @@ impl ToolOutcome {
         S: Into<String>,
     {
         self.touched_paths = paths.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// Attaches the images this tool returned.
+    #[must_use]
+    pub fn with_images(mut self, images: Vec<crate::types::ImagePart>) -> Self {
+        self.images = images;
         self
     }
 }

@@ -44,7 +44,11 @@ pub(super) async fn log_files() -> Result<Vec<PathBuf>, RestoreError> {
         while let Ok(Some(entry)) = entries.next_entry().await {
             let path = entry.path();
             if entry.file_type().await.is_ok_and(|kind| kind.is_dir()) {
-                dirs.push(path);
+                // A log's images live in `<log name>.attachments` beside it;
+                // walking into them would visit every image on every listing.
+                if path.extension().is_none_or(|ext| ext != "attachments") {
+                    dirs.push(path);
+                }
             } else if path.extension().is_some_and(|ext| ext == "jsonl") {
                 found.push(path);
             }

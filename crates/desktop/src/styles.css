@@ -437,6 +437,39 @@
       margin: 0.6em 0;
       overflow-x: auto;
     }
+
+    /* An image an answer referenced. It keeps the message column's width and a
+       bounded height, so one tall screenshot cannot grow the transcript without
+       limit; the whole picture is still reachable by opening it. */
+    .markdown-image {
+      display: block;
+      /* Centred like a figure in a document: a picture reads as an aside to the
+         prose around it, not as another line of it. */
+      margin: 0.8em auto;
+      max-width: 100%;
+      max-height: min(32rem, 60dvh);
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      object-fit: contain;
+    }
+
+    /* The stand-in for an image that could not be loaded: the alt text where
+       the picture would have been, never a broken frame. */
+    .markdown-image-missing {
+      display: inline-flex;
+      max-width: 100%;
+      align-items: center;
+      gap: 0.35em;
+      overflow: hidden;
+      border-radius: 8px;
+      border: 1px dashed var(--border);
+      background: var(--muted);
+      padding: 0.35em 0.6em;
+      color: var(--muted-foreground);
+      font-size: 12.5px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
     table {
       border-collapse: collapse;
     }
