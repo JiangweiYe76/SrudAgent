@@ -8,7 +8,12 @@
 
 use super::{parse_params, session_not_found, Agent};
 use crate::convert::{prompt_outcome, prompt_parts};
+use crate::events::TurnSink;
 use serde_json::Value;
+use srud_core::client::ModelClient;
+use srud_core::session::Session;
+use srud_core::session_store::SessionLogWriter;
+use srud_core::types::TurnInput;
 use srud_core::{EventSink, SessionEvent, SessionWriter};
 use srud_protocol::acp::{AcpError, CancelNotification, PromptRequest, PromptResponse, SessionId};
 use srud_protocol::error::{INTERNAL_ERROR, INVALID_PARAMS, SESSION_BUSY};
@@ -17,9 +22,165 @@ use srud_protocol::srud::methods::{
 };
 use srud_protocol::srud::turn_end::TurnEndWire;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::Duration;
 
+/// What one turn is asked to do once its session and sink are bound.
+pub(super) struct TurnRequest {
+    /// What the model answers.
+    pub input: TurnInput,
+    /// The history mark this turn answers, when its input is already recorded.
+    pub opening: Option<usize>,
+}
+
+/// The handles a turn runs on, before its sink is bound.
+pub(super) struct TurnRun<'a> {
+    agent: &'a Agent,
+    session_id: SessionId,
+    session: Arc<Session>,
+    log: Arc<SessionLogWriter>,
+    client: Arc<dyn ModelClient>,
+}
+
+impl<'a> TurnRun<'a> {
+    /// The session this turn runs on.
+    #[must_use]
+    pub fn session(&self) -> &Arc<Session> {
+        &self.session
+    }
+
+    /// The log this turn records into.
+    #[must_use]
+    pub fn log(&self) -> &Arc<SessionLogWriter> {
+        &self.log
+    }
+
+    /// Binds the turn's sink and marks the session busy.
+    ///
+    /// The sink is what a steer is announced through, so it is in place before
+    /// anything of the turn goes out. Binding is also the gate: a second turn
+    /// for the same session is refused here, before it can change state.
+    pub fn bind(self) -> Result<BoundTurn<'a>, AcpError> {
+        let sink = self.agent.hub.sink_for(
+            self.session.id(),
+            self.agent.context_size_for(&self.session_id),
+        );
+        let mut sinks = self
+            .agent
+            .active_sinks
+            .lock()
+            .expect("active sinks lock poisoned");
+        if sinks.contains_key(&self.session_id) {
+            return Err(AcpError::new(
+                SESSION_BUSY,
+                "session already has an active turn",
+            ));
+        }
+        sinks.insert(self.session_id.clone(), sink.clone());
+        drop(sinks);
+        Ok(BoundTurn { run: self, sink })
+    }
+}
+
+/// A turn whose sink is bound.
+pub(super) struct BoundTurn<'a> {
+    run: TurnRun<'a>,
+    sink: TurnSink,
+}
+
+impl BoundTurn<'_> {
+    /// The session this turn runs on.
+    #[must_use]
+    pub fn session(&self) -> &Arc<Session> {
+        self.run.session()
+    }
+
+    /// The log this turn records into.
+    #[must_use]
+    pub fn log(&self) -> &Arc<SessionLogWriter> {
+        self.run.log()
+    }
+
+    /// The sink the turn's events go through.
+    #[must_use]
+    pub fn sink(&self) -> &TurnSink {
+        &self.sink
+    }
+
+    /// Runs the turn and reports why it stopped.
+    ///
+    /// The inputs are resolved once, before the turn starts: a `session/load`
+    /// that lands while it runs replaces the session's set, and the turn keeps
+    /// the one it was asked to run with.
+    pub async fn run(self, request: TurnRequest) -> Result<srud_core::turn::TurnResult, AcpError> {
+        let plan = self.run.agent.turn_plan(&self.run.session_id);
+        let result = srud_core::turn::run_turn_with(
+            &self.run.session,
+            request.input,
+            srud_core::TurnOptions {
+                opening: request.opening,
+                sections: plan.sections(),
+                model: plan.model_label.as_deref(),
+                wake: false,
+            },
+            self.run.client.as_ref(),
+            plan.tools.as_ref(),
+            self.run.log.as_ref(),
+            &self.sink,
+        )
+        .await;
+        result.map_err(turn_error)
+    }
+}
+
+impl Drop for BoundTurn<'_> {
+    fn drop(&mut self) {
+        self.run
+            .agent
+            .active_sinks
+            .lock()
+            .expect("active sinks lock poisoned")
+            .remove(&self.run.session_id);
+    }
+}
+
+/// The protocol error a turn that could not run reports.
+fn turn_error(err: srud_core::TurnError) -> AcpError {
+    match err {
+        srud_core::TurnError::Busy => {
+            AcpError::new(SESSION_BUSY, "session already has an active turn")
+        }
+        // Distinct from `Busy`: nothing ran, and the session is still usable —
+        // the log is what refused. Saying "busy" would tell the client to wait
+        // for something that will never start.
+        srud_core::TurnError::Unrecordable(err) => {
+            AcpError::new(INTERNAL_ERROR, format!("cannot record this turn: {err}"))
+        }
+    }
+}
+
 impl Agent {
+    /// Resolves the handles one turn runs on.
+    ///
+    /// The session and its log are looked up together, so a turn cannot record
+    /// against another session's log. The client is resolved here rather than at
+    /// the model call: a prompt with no model to run on is not a turn, and a
+    /// session named by one would be named after a message that never ran.
+    pub(super) fn turn_run(&self, session_id: &SessionId) -> Result<TurnRun<'_>, AcpError> {
+        let (session, log) = self
+            .sessions
+            .with_log(session_id)
+            .ok_or_else(|| session_not_found(session_id))?;
+        let client = self.client_for(session_id)?;
+        Ok(TurnRun {
+            agent: self,
+            session_id: session_id.clone(),
+            session,
+            log,
+            client,
+        })
+    }
+
     pub(super) async fn handle_prompt(&self, params: Value) -> Result<PromptResponse, AcpError> {
         // Held for the whole turn, so `shutdown`'s probe succeeds only once the
         // turn has settled.
@@ -29,42 +190,9 @@ impl Agent {
         }
 
         let request: PromptRequest = parse_params(params)?;
-
-        // The session and its log together, so a turn cannot be recorded against
-        // another session's log. One lookup rather than two: the pair is
-        // registered together and is never separated.
-        let (session, log) = self
-            .sessions
-            .with_log(&request.session_id)
-            .ok_or_else(|| session_not_found(&request.session_id))?;
-
-        // Resolved before anything is named or recorded: a prompt with no model
-        // to run on is not a turn, and a session named by one would be named
-        // after a message that never ran.
-        let client = self.client_for(&request.session_id)?;
-
+        let turn = self.turn_run(&request.session_id)?;
         let parts = prompt_parts(&request.prompt)?;
-
-        let sink = self
-            .hub
-            .sink_for(session.id(), self.context_size_for(&request.session_id));
-        // Registering the turn's sink is the busy gate: steer announcements reach
-        // the running turn through this map, so a second prompt must neither
-        // overwrite the live sink nor remove it when it unwinds. The gate also
-        // precedes naming, so a refused prompt leaves no trace.
-        {
-            let mut sinks = self
-                .active_sinks
-                .lock()
-                .expect("active sinks lock poisoned");
-            if sinks.contains_key(&request.session_id) {
-                return Err(AcpError::new(
-                    SESSION_BUSY,
-                    "session already has an active turn",
-                ));
-            }
-            sinks.insert(request.session_id.clone(), sink.clone());
-        }
+        let turn = turn.bind()?;
 
         self.name_from_first_prompt(&request.session_id, &parts.text)
             .await;
@@ -74,42 +202,15 @@ impl Agent {
         // a slow server cannot hold the conversation.
         self.await_mcp_startup(&request.session_id).await;
 
-        // Resolved once, before the turn starts: a `session/load` that lands
-        // while this turn runs replaces the session's set, and the turn keeps
-        // the one it was asked to run with.
-        let plan = self.turn_plan(&request.session_id);
-        let result = srud_core::turn::run_turn_with(
-            &session,
-            srud_core::types::TurnInput {
-                text: parts.text,
-                images: parts.images,
-            },
-            srud_core::TurnOptions {
-                sections: plan.sections(),
-                model: plan.model_label.as_deref(),
-                ..srud_core::TurnOptions::default()
-            },
-            client.as_ref(),
-            plan.tools.as_ref(),
-            log.as_ref(),
-            &sink,
-        )
-        .await;
-        self.active_sinks
-            .lock()
-            .expect("active sinks lock poisoned")
-            .remove(&request.session_id);
-        let result = result.map_err(|err| match err {
-            srud_core::TurnError::Busy => {
-                AcpError::new(SESSION_BUSY, "session already has an active turn")
-            }
-            // Distinct from `Busy`: nothing ran, and the session is still usable —
-            // the log is what refused. Saying "busy" would tell the client to wait
-            // for something that will never start.
-            srud_core::TurnError::Unrecordable(err) => {
-                AcpError::new(INTERNAL_ERROR, format!("cannot record this turn: {err}"))
-            }
-        })?;
+        let result = turn
+            .run(TurnRequest {
+                input: TurnInput {
+                    text: parts.text,
+                    images: parts.images,
+                },
+                opening: None,
+            })
+            .await?;
 
         let wire: TurnEndWire = prompt_outcome(result.reason, result.error.as_deref())?;
         let response = PromptResponse::new(wire.stop_reason);
@@ -180,12 +281,8 @@ impl Agent {
         }
 
         let request: RegenerateRequest = parse_params(params)?;
-        let (session, log) = self
-            .sessions
-            .with_log(&request.session_id)
-            .ok_or_else(|| session_not_found(&request.session_id))?;
-        let client = self.client_for(&request.session_id)?;
-        let opened = session.last_prompt().ok_or_else(|| {
+        let turn = self.turn_run(&request.session_id)?;
+        let opened = turn.session().last_prompt().ok_or_else(|| {
             AcpError::new(
                 INVALID_PARAMS,
                 "only a turn this session ran can be answered again",
@@ -202,24 +299,9 @@ impl Agent {
             ));
         }
 
-        // Taken under the same lock the prompt's busy gate uses, so a prompt
+        // Bound under the same lock the prompt's busy gate uses, so a prompt
         // that started between the wait and here cannot have its output cut.
-        let sink = self
-            .hub
-            .sink_for(session.id(), self.context_size_for(&request.session_id));
-        {
-            let mut sinks = self
-                .active_sinks
-                .lock()
-                .expect("active sinks lock poisoned");
-            if sinks.contains_key(&request.session_id) {
-                return Err(AcpError::new(
-                    SESSION_BUSY,
-                    "session already has an active turn",
-                ));
-            }
-            sinks.insert(request.session_id.clone(), sink.clone());
-        }
+        let turn = turn.bind()?;
 
         // The replacement is a turn, so it holds the gate `shutdown` waits on for
         // the whole of its run.
@@ -227,12 +309,8 @@ impl Agent {
 
         // Only the latest turn can be taken back: an older one has turns written
         // after it, and cutting history at its answer would take them with it.
-        let latest = log.last_turn().await.unwrap_or_default();
+        let latest = turn.log().last_turn().await.unwrap_or_default();
         if latest.map(|id| id.to_string()).as_deref() != Some(request.turn_id.as_str()) {
-            self.active_sinks
-                .lock()
-                .expect("active sinks lock poisoned")
-                .remove(&request.session_id);
             return Err(AcpError::new(
                 INVALID_PARAMS,
                 "only the session's latest turn can be answered again",
@@ -245,56 +323,32 @@ impl Agent {
         // still has the answer it had, rather than a memory the log disagrees
         // with. A turn whose entries the client was shown but the log never
         // wrote has nothing to record — history already holds nothing of it.
-        let cut = session.state().len() > opened.mark;
+        let cut = turn.session().state().len() > opened.mark;
         if cut {
             if let Err(err) =
-                SessionWriter::record(log.as_ref(), &SessionEvent::turn_discarded(latest)).await
+                SessionWriter::record(turn.log().as_ref(), &SessionEvent::turn_discarded(latest))
+                    .await
             {
-                self.active_sinks
-                    .lock()
-                    .expect("active sinks lock poisoned")
-                    .remove(&request.session_id);
                 return Err(AcpError::new(
                     INTERNAL_ERROR,
                     format!("cannot record this discard: {err}"),
                 ));
             }
-            session.truncate(opened.mark);
+            turn.session().truncate(opened.mark);
         }
         // Always announced, discarded or not: a client showing the turn must
         // drop it, and a client showing nothing is unaffected. Sent under the
         // discarded turn's own id rather than held until the replacement names
         // itself, because it is the answer that is leaving, not the one starting.
-        sink.broadcast(latest, srud_core::Event::TurnDiscarded { turn_id: latest });
+        turn.sink()
+            .broadcast(latest, srud_core::Event::TurnDiscarded { turn_id: latest });
 
-        let plan = self.turn_plan(&request.session_id);
-        let result = srud_core::turn::run_turn_with(
-            &session,
-            opened.input,
-            srud_core::TurnOptions {
+        let result = turn
+            .run(TurnRequest {
+                input: opened.input,
                 opening: Some(opened.mark),
-                sections: plan.sections(),
-                model: plan.model_label.as_deref(),
-                wake: false,
-            },
-            client.as_ref(),
-            plan.tools.as_ref(),
-            log.as_ref(),
-            &sink,
-        )
-        .await;
-        self.active_sinks
-            .lock()
-            .expect("active sinks lock poisoned")
-            .remove(&request.session_id);
-        let result = result.map_err(|err| match err {
-            srud_core::TurnError::Busy => {
-                AcpError::new(SESSION_BUSY, "session already has an active turn")
-            }
-            srud_core::TurnError::Unrecordable(err) => {
-                AcpError::new(INTERNAL_ERROR, format!("cannot record this turn: {err}"))
-            }
-        })?;
+            })
+            .await?;
 
         let wire: TurnEndWire = prompt_outcome(result.reason, result.error.as_deref())?;
         Ok(match wire.meta {
