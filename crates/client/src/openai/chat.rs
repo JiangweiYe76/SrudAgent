@@ -242,6 +242,9 @@ struct PendingCall {
     call_id: String,
     name: String,
     arguments: String,
+    /// Set once the call has been announced, so a later fragment carrying the
+    /// id does not announce it a second time.
+    announced: bool,
 }
 
 /// Collects tool-call fragments.
@@ -288,23 +291,21 @@ impl CallAssembly {
         }
     }
 
-    /// The call this fragment named, the first time it names one.
+    /// The call this fragment made identifiable, the first time it is.
     ///
-    /// The name arrives in a header and the arguments in pieces after it, so the
-    /// moment a call becomes identifiable is well before it becomes runnable. A
-    /// provider that repeats the name on every fragment names it once here.
+    /// A call is announced only once both its id and its name are known: the
+    /// announcement is what a client pairs the later updates with, and an id
+    /// that arrives after the name would otherwise leave the announcement and
+    /// the call it describes under two different ids.
     fn named(&mut self, fragment: ChatCompletionMessageToolCallChunk) -> Option<ModelEvent> {
         let index = fragment.index;
-        let before = self
-            .calls
-            .get(&index)
-            .is_none_or(|call| call.name.is_empty());
         self.absorb(fragment);
-        let call = self.calls.get(&index)?;
-        if !before && !call.name.is_empty() {
+        let call = self.calls.get_mut(&index)?;
+        if call.announced || call.name.is_empty() || call.call_id.is_empty() {
             return None;
         }
-        (!call.name.is_empty()).then(|| ModelEvent::ToolCallNamed {
+        call.announced = true;
+        Some(ModelEvent::ToolCallNamed {
             call_id: call.call_id.clone(),
             name: call.name.clone(),
         })
@@ -322,15 +323,31 @@ impl CallAssembly {
     /// The id is not checked. A nameless call has no use for one, and a provider
     /// that names a call but withholds its id is within what the wire allows.
     fn take(&mut self) -> Vec<ModelEvent> {
-        std::mem::take(&mut self.calls)
-            .into_values()
-            .filter(|call| !call.name.is_empty())
-            .map(|call| ModelEvent::ToolCall {
-                call_id: call.call_id,
-                name: call.name,
-                arguments: call.arguments,
-            })
-            .collect()
+        let calls: Vec<PendingCall> = std::mem::take(&mut self.calls).into_values().collect();
+        let mut events = Vec::new();
+        // A provider that withholds the id never makes the call identifiable
+        // while the stream runs. Announce it here, still ahead of the call it
+        // describes, so the update carrying its arguments finds the row.
+        events.extend(
+            calls
+                .iter()
+                .filter(|call| !call.name.is_empty() && !call.announced)
+                .map(|call| ModelEvent::ToolCallNamed {
+                    call_id: call.call_id.clone(),
+                    name: call.name.clone(),
+                }),
+        );
+        events.extend(
+            calls
+                .into_iter()
+                .filter(|call| !call.name.is_empty())
+                .map(|call| ModelEvent::ToolCall {
+                    call_id: call.call_id,
+                    name: call.name,
+                    arguments: call.arguments,
+                }),
+        );
+        events
     }
 }
 
@@ -838,6 +855,82 @@ mod tests {
                 name: "read_file".into(),
                 arguments: "{\"path\":\"x\"}".into(),
             }]
+        );
+    }
+
+    #[test]
+    fn a_call_is_named_only_once_its_id_arrives() {
+        // A provider may stream the name before the id. Announcing the call with
+        // an empty id would make the announcement and the runnable call carry
+        // different ids, so the update filling in the arguments would not find
+        // the row it belongs to.
+        let mut calls = CallAssembly::default();
+        assert!(
+            fold_chunk(
+                chunk(serde_json::json!([call(0, None, Some("read_file"), "")])),
+                &mut calls
+            )
+            .is_empty(),
+            "a name without an id is not yet identifiable"
+        );
+
+        assert_eq!(
+            fold_chunk(
+                chunk(serde_json::json!([call(0, Some("call_1"), None, "")])),
+                &mut calls
+            ),
+            vec![ModelEvent::ToolCallNamed {
+                call_id: "call_1".into(),
+                name: "read_file".into(),
+            }],
+            "the id completes the identity the announcement needs"
+        );
+
+        assert_eq!(
+            calls.take(),
+            vec![ModelEvent::ToolCall {
+                call_id: "call_1".into(),
+                name: "read_file".into(),
+                arguments: String::new(),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_call_without_an_id_is_announced_when_the_stream_ends() {
+        // Nothing makes the call identifiable while it streams, so it is named
+        // once the arguments are whole — still before the call is run, so the
+        // update carrying those arguments has a row to land in.
+        let mut calls = CallAssembly::default();
+        assert!(fold_chunk(
+            chunk(serde_json::json!([call(
+                0,
+                None,
+                Some("read_file"),
+                "{\"pa"
+            )])),
+            &mut calls
+        )
+        .is_empty());
+        assert!(fold_chunk(
+            chunk(serde_json::json!([call(0, None, None, "th\":\"x\"}")])),
+            &mut calls
+        )
+        .is_empty());
+
+        assert_eq!(
+            calls.take(),
+            vec![
+                ModelEvent::ToolCallNamed {
+                    call_id: String::new(),
+                    name: "read_file".into(),
+                },
+                ModelEvent::ToolCall {
+                    call_id: String::new(),
+                    name: "read_file".into(),
+                    arguments: "{\"path\":\"x\"}".into(),
+                },
+            ]
         );
     }
 
