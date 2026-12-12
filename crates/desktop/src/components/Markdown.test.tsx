@@ -413,3 +413,37 @@ describe('links', () => {
     expect(html).not.toContain('/etc/passwd');
   });
 });
+
+describe('images', () => {
+  // A destination the webview can load is used as it is; everything else is a
+  // local path, which only the host can read.
+  it('renders a remote image with its own source', () => {
+    const html = render('![shot](https://example.com/shot.png)');
+
+    expect(html).toContain('<img');
+    expect(html).toContain('src="https://example.com/shot.png"');
+  });
+
+  it('renders an inline image from its data URL', () => {
+    const html = render('![shot](data:image/png;base64,AAAA)');
+
+    expect(html).toContain('src="data:image/png;base64,AAAA"');
+  });
+
+  // A local path has to be read through the host, which a static render does
+  // not do; the alt text stands in meanwhile, so the reader learns what the
+  // image was instead of seeing a broken frame.
+  it('shows the alt text while a local path is unresolved', () => {
+    const html = render('![scheduler](screenshots/a.png)');
+
+    expect(html).not.toContain('<img');
+    expect(html).toContain('scheduler');
+  });
+
+  it('never emits a file URL for a local path', () => {
+    const html = render('![x](file:///etc/passwd)');
+
+    expect(html).not.toContain('file:///etc/passwd');
+    expect(html).not.toContain('<img');
+  });
+});

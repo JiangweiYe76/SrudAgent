@@ -22,7 +22,7 @@ import {
 import type { Attachment, ContextBlock, Step, Turn } from '@/lib/types';
 import { t } from '@/lib/i18n';
 import { imageSrc } from '@/lib/images';
-import { Markdown } from '@/components/Markdown';
+import { Markdown, MarkdownImageBase } from '@/components/Markdown';
 import { JsonBlock } from '@/components/JsonBlock';
 import { DiffBlock } from '@/components/DiffBlock';
 import { TurnErrorNotice } from '@/components/TurnErrorNotice';
@@ -35,6 +35,12 @@ import {
 } from '@/components/ui/collapsible';
 
 interface MessageListProps {
+  // The directory this session works in, which an answer's relative image
+  // paths resolve against.
+  //
+  // Absent while a session has not been created yet: there is no directory to
+  // resolve against then, and only remote or inline images render.
+  cwd?: string;
   turns: Turn[];
   // The summary a compaction left in place of the history before it, how many
   // turns come before it, and whether it is still being written. Those turns
@@ -558,7 +564,9 @@ const TurnView = memo(function TurnView({
                  dig for it. */
             <Collapsible
               key={tc.id}
-              defaultOpen={(tc.diffs?.length ?? 0) > 0}
+              defaultOpen={
+                (tc.diffs?.length ?? 0) > 0 || (tc.images?.length ?? 0) > 0
+              }
               onOpenChange={onUserToggle}
             >
               <div className="rounded-lg border border-border bg-muted text-[12.5px]">
@@ -593,6 +601,28 @@ const TurnView = memo(function TurnView({
                   {tc.diffs?.map((diff, i) => (
                     <DiffBlock key={`${i}-${diff.path}`} diff={diff} />
                   ))}
+                  {tc.images && tc.images.length > 0 && (
+                    <div className="flex flex-wrap gap-2">
+                      {tc.images.map((image) => (
+                        <button
+                          key={image.id}
+                          type="button"
+                          onClick={() => onPreview(image)}
+                          title={t('chat.image.preview')}
+                          aria-label={t('chat.image.preview')}
+                          className="h-24 w-24 cursor-zoom-in overflow-hidden rounded-lg border border-border"
+                        >
+                          <img
+                            src={imageSrc(image)}
+                            alt=""
+                            decoding="async"
+                            loading="lazy"
+                            className="h-full w-full object-cover"
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   <JsonBlock label={t('toolCall.input')} value={tc.args} />
                   <JsonBlock
                     label={t('toolCall.output')}
@@ -662,6 +692,7 @@ const STICK_SLOP = 32;
 // the transcript. Nothing here is read from outside its props, so the same
 // `turns` reference means there is nothing new to draw.
 export const MessageList = memo(function MessageList({
+  cwd,
   turns,
   compaction,
   reopening,
@@ -799,43 +830,45 @@ export const MessageList = memo(function MessageList({
   }
 
   return (
-    <div ref={listRef} className="flex flex-1 flex-col overflow-y-auto">
-      <div
-        ref={contentRef}
-        className="mx-auto flex w-full max-w-[900px] flex-col gap-4 p-[20px_32px_0]"
-        style={{ paddingBottom: bottomInset }}
-      >
-        {turns.map((turn, index) => (
-          <Fragment key={turn.id}>
-            {compaction && index === compaction.afterTurns && (
-              <CompactionCard
-                summary={compaction.summary}
-                streaming={compaction.streaming}
+    <MarkdownImageBase base={cwd ?? null}>
+      <div ref={listRef} className="flex flex-1 flex-col overflow-y-auto">
+        <div
+          ref={contentRef}
+          className="mx-auto flex w-full max-w-[900px] flex-col gap-4 p-[20px_32px_0]"
+          style={{ paddingBottom: bottomInset }}
+        >
+          {turns.map((turn, index) => (
+            <Fragment key={turn.id}>
+              {compaction && index === compaction.afterTurns && (
+                <CompactionCard
+                  summary={compaction.summary}
+                  streaming={compaction.streaming}
+                  onUserToggle={onUserToggle}
+                />
+              )}
+              <TurnView
+                turn={turn}
+                regenerable={
+                  onRegenerate !== undefined &&
+                  turn.endReason !== undefined &&
+                  index === turns.length - 1
+                }
+                onRegenerate={onRegenerate}
                 onUserToggle={onUserToggle}
+                onPreview={setPreview}
               />
-            )}
-            <TurnView
-              turn={turn}
-              regenerable={
-                onRegenerate !== undefined &&
-                turn.endReason !== undefined &&
-                index === turns.length - 1
-              }
-              onRegenerate={onRegenerate}
+            </Fragment>
+          ))}
+          {compaction && compaction.afterTurns >= turns.length && (
+            <CompactionCard
+              summary={compaction.summary}
+              streaming={compaction.streaming}
               onUserToggle={onUserToggle}
-              onPreview={setPreview}
             />
-          </Fragment>
-        ))}
-        {compaction && compaction.afterTurns >= turns.length && (
-          <CompactionCard
-            summary={compaction.summary}
-            streaming={compaction.streaming}
-            onUserToggle={onUserToggle}
-          />
-        )}
+          )}
+        </div>
+        <ImagePreview image={preview} onClose={closePreview} />
       </div>
-      <ImagePreview image={preview} onClose={closePreview} />
-    </div>
+    </MarkdownImageBase>
   );
 });

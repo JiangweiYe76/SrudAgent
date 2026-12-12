@@ -1,0 +1,101 @@
+// @vitest-environment node
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const bridge = vi.hoisted(() => ({
+  readImageFile: vi.fn(),
+}));
+
+vi.mock('./acp', () => ({
+  readImageFile: bridge.readImageFile,
+}));
+
+import {
+  directImageSrc,
+  forgetMarkdownImages,
+  markdownImageSrc,
+} from './markdownImages';
+
+describe('markdownImageSrc', () => {
+  beforeEach(() => {
+    forgetMarkdownImages();
+    bridge.readImageFile.mockReset();
+  });
+
+  it('passes a remote image through without reading a file', async () => {
+    await expect(
+      markdownImageSrc('https://example.com/a.png', '/work'),
+    ).resolves.toBe('https://example.com/a.png');
+    expect(bridge.readImageFile).not.toHaveBeenCalled();
+  });
+
+  it('passes an inline image through', async () => {
+    const src = 'data:image/png;base64,AAAA';
+    await expect(markdownImageSrc(src, null)).resolves.toBe(src);
+    expect(bridge.readImageFile).not.toHaveBeenCalled();
+  });
+
+  it('reads a relative path against the session directory', async () => {
+    bridge.readImageFile.mockResolvedValue({ mime: 'image/png', data: 'AAAA' });
+
+    await expect(markdownImageSrc('shot.png', '/work')).resolves.toBe(
+      'data:image/png;base64,AAAA',
+    );
+    expect(bridge.readImageFile).toHaveBeenCalledWith(
+      'shot.png',
+      expect.any(Number),
+      '/work',
+    );
+  });
+
+  it('resolves nothing for a path when no directory is known', async () => {
+    await expect(markdownImageSrc('shot.png', null)).resolves.toBeNull();
+    expect(bridge.readImageFile).not.toHaveBeenCalled();
+  });
+
+  it('leaves other schemes to the caller', async () => {
+    await expect(
+      markdownImageSrc('file:///etc/passwd', '/work'),
+    ).resolves.toBeNull();
+    expect(bridge.readImageFile).not.toHaveBeenCalled();
+  });
+
+  it('reports a refused path as no image', async () => {
+    bridge.readImageFile.mockRejectedValue({ kind: 'unreadable' });
+
+    await expect(markdownImageSrc('notes.txt', '/work')).resolves.toBeNull();
+  });
+
+  it('reads one file once', async () => {
+    bridge.readImageFile.mockResolvedValue({ mime: 'image/png', data: 'AAAA' });
+
+    const first = await markdownImageSrc('shot.png', '/work');
+    const second = await markdownImageSrc('shot.png', '/work');
+
+    expect(second).toBe(first);
+    expect(bridge.readImageFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a file that was not there before', async () => {
+    bridge.readImageFile
+      .mockRejectedValueOnce({ kind: 'unreadable' })
+      .mockResolvedValueOnce({ mime: 'image/png', data: 'AAAA' });
+
+    await expect(markdownImageSrc('shot.png', '/work')).resolves.toBeNull();
+    await expect(markdownImageSrc('shot.png', '/work')).resolves.toBe(
+      'data:image/png;base64,AAAA',
+    );
+  });
+});
+
+describe('directImageSrc', () => {
+  it('accepts what an image element can load by itself', () => {
+    expect(directImageSrc('https://example.com/a.png')).not.toBeNull();
+    expect(directImageSrc('data:image/png;base64,AAAA')).not.toBeNull();
+  });
+
+  it('declines a path or an unloadable scheme', () => {
+    expect(directImageSrc('shot.png')).toBeNull();
+    expect(directImageSrc('/work/shot.png')).toBeNull();
+    expect(directImageSrc('file:///work/shot.png')).toBeNull();
+  });
+});
