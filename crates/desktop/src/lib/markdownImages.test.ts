@@ -67,7 +67,50 @@ describe('markdownImageSrc', () => {
 
   it('leaves other schemes to the caller', async () => {
     await expect(
-      markdownImageSrc('file:///etc/passwd', '/work'),
+      markdownImageSrc('blob:https://example.com/a.png', '/work'),
+    ).resolves.toBeNull();
+    expect(bridge.readImageFile).not.toHaveBeenCalled();
+  });
+
+  // A `file:` URL is how most tools write a path, and the bytes still go
+  // through the host: the scheme is dropped, not handed to the webview.
+  it('reads a file: destination as the path it names', async () => {
+    bridge.readImageFile.mockResolvedValue({ mime: 'image/png', data: 'AAAA' });
+
+    await expect(
+      markdownImageSrc('file:///home/me/a%20shot.png', '/work'),
+    ).resolves.toBe('data:image/png;base64,AAAA');
+    expect(bridge.readImageFile).toHaveBeenCalledWith(
+      '/home/me/a shot.png',
+      expect.any(Number),
+      '/work',
+    );
+  });
+
+  it('reads a file: destination naming a drive', async () => {
+    bridge.readImageFile.mockResolvedValue({ mime: 'image/png', data: 'AAAA' });
+
+    await expect(
+      markdownImageSrc('file:///C:/Users/me/shot.png', '/work'),
+    ).resolves.toBe('data:image/png;base64,AAAA');
+    expect(bridge.readImageFile).toHaveBeenCalledWith(
+      'C:/Users/me/shot.png',
+      expect.any(Number),
+      '/work',
+    );
+  });
+
+  it('reads a file: destination naming this machine as the host', async () => {
+    bridge.readImageFile.mockResolvedValue({ mime: 'image/png', data: 'AAAA' });
+
+    await expect(
+      markdownImageSrc('file://localhost/home/me/shot.png', '/work'),
+    ).resolves.toBe('data:image/png;base64,AAAA');
+  });
+
+  it('does not read a file: destination naming another host', async () => {
+    await expect(
+      markdownImageSrc('file://nas/share/a.png', '/work'),
     ).resolves.toBeNull();
     expect(bridge.readImageFile).not.toHaveBeenCalled();
   });

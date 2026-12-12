@@ -279,15 +279,16 @@ const HIGHLIGHT_LANGUAGES = { ...common, mermaid: mermaidLang };
 /**
  * The destinations an image's `src` keeps for the component to resolve.
  *
- * The default rule accepts web schemes only, which drops the three ways a
- * message names an image the webview can reach on its own: the `data:` URL an
- * inline image is written as, the `computer:` scheme an assistant writes a
- * local file with, and a Windows drive path, whose `C:` reads as a one-letter
- * protocol. The component reads all three itself — bytes, a path, a path — and
- * none of them can run anything. Every other destination keeps the default
- * rule, so a `data:` or `file:` **link** still stays empty.
+ * The default rule accepts web schemes only, which drops the ways a message
+ * names an image the webview can reach on its own: the `data:` URL an inline
+ * image is written as, the `file:` URL and `computer:` scheme a local file is
+ * written with, and a Windows drive path, whose `C:` reads as a one-letter
+ * protocol. The component reads all of them itself — bytes, a path, a path — so
+ * none of them ever reaches the webview as a URL it would load on its own.
+ * Every other destination keeps the default rule, so a `data:` or `file:`
+ * **link** still stays empty.
  */
-const KEPT_SRC = /^(data:image\/|computer:)/i;
+const KEPT_SRC = /^(data:image\/|computer:|file:)/i;
 
 // A drive path, which the pipeline escapes to `C:%5C…` on the way out.
 const DRIVE_SRC = /^[a-z]:([\\/]|%5c)/i;

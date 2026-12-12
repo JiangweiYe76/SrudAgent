@@ -22,20 +22,22 @@ const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 // letter: `C:\shot.png` and `C:/shot.png` both name a file.
 const DRIVE = /^[a-z]:[\\/]/i;
 
-// The scheme some assistants write a local file with: `computer:///abs/path`.
-// Their own client intercepts it, so nothing registers it as a protocol. An
-// answer carrying one is naming a path, and the path is the part that means
-// anything here.
-const COMPUTER = /^computer:/i;
+// The schemes that name a local file in a form only the app can read: `file:`,
+// which every tool writes, and `computer:`, which an assistant's own client
+// intercepts. Both carry a path, and the path is the part that means anything
+// here.
+const LOCAL_SCHEMES = /^(computer|file):/i;
 
 /**
- * The local path a `computer:` destination names, or `null` for anything else.
+ * The path a local-file destination names, or `null` for anything else.
  *
- * Only the empty-host form is taken. `computer://host/path` would name a
- * location on another machine, which nothing here can read.
+ * Only the form naming no host is taken — `computer:///path`, `file:///path`.
+ * A destination naming a host points at another machine, and `localhost` is the
+ * exception that names this one. The returned path is still percent-encoded;
+ * [`decodePath`] undoes that once.
  */
-function computerPath(src: string): string | null {
-  if (!COMPUTER.test(src)) return null;
+function schemePath(src: string): string | null {
+  if (!LOCAL_SCHEMES.test(src)) return null;
 
   let url: URL;
   try {
@@ -43,11 +45,13 @@ function computerPath(src: string): string | null {
   } catch {
     return null;
   }
-  if (url.host || !url.pathname.startsWith('/')) return null;
+  if (url.host && url.host.toLowerCase() !== 'localhost') return null;
 
   // A URL path always starts with a slash, which a drive path must not carry:
-  // `computer:///C:/shot.png` names `C:/shot.png`.
+  // `computer:///C:/shot.png` and `file:///C:/shot.png` both name
+  // `C:/shot.png`.
   const pathname = url.pathname;
+  if (!pathname.startsWith('/')) return null;
   return DRIVE.test(pathname.slice(1)) ? pathname.slice(1) : pathname;
 }
 
@@ -108,16 +112,16 @@ export async function markdownImageSrc(
   if (!src) return null;
   const direct = directImageSrc(src);
   if (direct !== null) return direct;
-  // A destination written in an assistant's own file scheme names a path; the
+  // A destination written in a scheme that names a local file is a path; the
   // scheme itself is dropped, since only the path can be read.
-  const destination = computerPath(src) ?? src;
+  const destination = schemePath(src) ?? src;
   // Decoded before the scheme is read, because the pipeline escapes the
   // characters a Windows path is written with: `C:\shot.png` arrives as
   // `C:%5Cshot.png`, which only looks like a path once the escapes are gone.
   const path = decodePath(destination);
-  // Any other scheme — `file:`, `blob:`, an app protocol — is left alone rather
-  // than handed to the host as if it were a path. A drive letter is the one
-  // thing the scheme rule would mistake for one.
+  // Any other scheme — `blob:`, an app protocol — is left alone rather than
+  // handed to the host as if it were a path. A drive letter is the one thing
+  // the scheme rule would mistake for one.
   if (SCHEME.test(path) && !DRIVE.test(path)) return null;
   // A relative path has nothing to resolve against without a session directory.
   if (base === null && !path.startsWith('/') && !DRIVE.test(path)) return null;

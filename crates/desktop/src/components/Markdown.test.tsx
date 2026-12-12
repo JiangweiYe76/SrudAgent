@@ -440,6 +440,8 @@ describe('images', () => {
     expect(html).toContain('scheduler');
   });
 
+  // A `file:` destination is read as the path it names, never emitted as a URL
+  // for the webview to load on its own.
   it('never emits a file URL for a local path', () => {
     const html = render('![x](file:///etc/passwd)');
 

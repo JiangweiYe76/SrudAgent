@@ -91,6 +91,20 @@ describe('Markdown image destinations', () => {
     expect(requested()).toBe('C:/Users/me/shot.png');
   });
 
+  // `file:` is how most tools write a path, and it has to be read the same way
+  // rather than handed to the webview.
+  it('reads a file: destination as the path it names', async () => {
+    await render('![shot](file:///home/me/a%20shot.png)');
+
+    expect(requested()).toBe('/home/me/a shot.png');
+  });
+
+  it('reads a file: destination naming a drive', async () => {
+    await render('![shot](file:///C:/Users/me/shot.png)');
+
+    expect(requested()).toBe('C:/Users/me/shot.png');
+  });
+
   // The space rules out a destination as written, so the reference is rebuilt
   // from the text it was left in before either of the above applies.
   it('reads a windows path that holds a space', async () => {
