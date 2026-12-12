@@ -607,6 +607,10 @@ const IMAGE_PATH = /\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i;
 // clipboards also offer the path as plain text, while the bytes are not
 // available to the page. Only an entry naming an image is taken, so copying a
 // folder or a document still pastes as the browser would.
+//
+// The plain-text side only counts when the whole paste is one path. A message
+// that happens to contain one — an answer quoting a screenshot's location — is
+// text the user meant to paste, and taking it over would swallow the message.
 function clipboardImagePath(data: DataTransfer): string | null {
   for (const line of data.getData('text/uri-list').split('\n')) {
     const uri = line.trim();
@@ -614,14 +618,13 @@ function clipboardImagePath(data: DataTransfer): string | null {
     const path = filePathOf(uri);
     if (path) return path;
   }
-  for (const line of data.getData('text/plain').split('\n')) {
-    const text = line.trim();
-    const uriPath = filePathOf(text);
-    if (uriPath) return uriPath;
-    // An absolute path, so a sentence that happens to end in `.png` is left
-    // alone.
-    if (/^(\/|[A-Za-z]:[\\/])/.test(text) && IMAGE_PATH.test(text)) return text;
-  }
+  const text = data.getData('text/plain').trim();
+  if (!text || text.includes('\n')) return null;
+  const uriPath = filePathOf(text);
+  if (uriPath) return uriPath;
+  // An absolute path, so a sentence that happens to end in `.png` is left
+  // alone.
+  if (/^(\/|[A-Za-z]:[\\/])/.test(text) && IMAGE_PATH.test(text)) return text;
   return null;
 }
 
