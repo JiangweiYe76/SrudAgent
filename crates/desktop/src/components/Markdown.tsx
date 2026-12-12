@@ -24,6 +24,7 @@ import rehypeSourceOffsets, {
   rememberMarkdownSource,
 } from '@/lib/markdownSource';
 import remarkDisplayMath from '@/lib/remarkDisplayMath';
+import remarkImagePaths from '@/lib/remarkImagePaths';
 import { directImageSrc, markdownImageSrc } from '@/lib/markdownImages';
 import { t } from '@/lib/i18n';
 import { Mermaid } from '@/components/Mermaid';
@@ -279,12 +280,15 @@ const HIGHLIGHT_LANGUAGES = { ...common, mermaid: mermaidLang };
  * The URL cleaning the renderer applies before a destination reaches an element.
  *
  * The default accepts web schemes only, which drops the `data:` URL an inline
- * image is written as. An image destination that carries image bytes is allowed
- * through, because `<img>` cannot run anything; every other destination keeps
- * the default rule, so a `data:` or `file:` **link** stays empty.
+ * image is written as and the `computer:` scheme an assistant writes a local
+ * file with. Both are kept on an image's `src`, where the component resolves
+ * them itself: `data:` is bytes and `computer:` is read as the path inside it.
+ * Neither can run anything, and every other destination keeps the default rule,
+ * so a `data:` or `file:` **link** stays empty.
  */
 const URL_TRANSFORM: UrlTransform = (url, key) => {
-  if (key === 'src' && /^data:image\//i.test(url)) return url;
+  if (key === 'src' && (/^data:image\//i.test(url) || /^computer:/i.test(url)))
+    return url;
   return defaultUrlTransform(url);
 };
 
@@ -295,6 +299,7 @@ const REMARK_PLUGINS: NonNullable<MarkdownOptions['remarkPlugins']> = [
   remarkGfm,
   remarkMath,
   remarkDisplayMath,
+  remarkImagePaths,
 ];
 
 // Order matters: highlighting rewrites tokens into spans, so the lines have to

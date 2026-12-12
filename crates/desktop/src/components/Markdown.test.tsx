@@ -446,4 +446,43 @@ describe('images', () => {
     expect(html).not.toContain('file:///etc/passwd');
     expect(html).not.toContain('<img');
   });
+
+  // A model quoting a path it just read writes it as it appears on disk, and
+  // CommonMark would otherwise read the space as the end of the destination.
+  it('reads an image whose path contains spaces', () => {
+    const html = render(
+      '![shot](/home/me/Screenshots/Screenshot From 2026-12-12 12-24-23.png)',
+    );
+
+    // The whole path became an image: the raw markup is gone, and the alt text
+    // stands in until the host has read the file.
+    expect(html).not.toContain('![');
+    expect(html).toContain('markdown-image-missing');
+    expect(html).toContain('shot');
+  });
+
+  it('keeps prose that only looks like an image as text', () => {
+    const html = render('see ![this] and that');
+
+    expect(html).not.toContain('<img');
+  });
+
+  // A local file written in an assistant's own client scheme: the destination
+  // has to survive URL cleaning for the component to read the path inside it.
+  it('treats a computer: destination as a local path', () => {
+    const html = render('![shot](computer:///home/me/Screenshots/a.png)');
+
+    expect(html).not.toContain('![');
+    expect(html).toContain('markdown-image-missing');
+    expect(html).toContain('shot');
+  });
+
+  it('treats a computer: destination with spaces as a local path', () => {
+    const html = render(
+      '![shot](computer:///home/me/Screenshot From 2026-12-12 12-24-23.png)',
+    );
+
+    expect(html).not.toContain('![');
+    expect(html).toContain('markdown-image-missing');
+  });
 });

@@ -47,6 +47,19 @@ describe('markdownImageSrc', () => {
     );
   });
 
+  it('reads an absolute path with spaces as written', async () => {
+    bridge.readImageFile.mockResolvedValue({ mime: 'image/png', data: 'AAAA' });
+
+    await expect(
+      markdownImageSrc('/home/me/a shot.png', '/work'),
+    ).resolves.toBe('data:image/png;base64,AAAA');
+    expect(bridge.readImageFile).toHaveBeenCalledWith(
+      '/home/me/a shot.png',
+      expect.any(Number),
+      '/work',
+    );
+  });
+
   it('resolves nothing for a path when no directory is known', async () => {
     await expect(markdownImageSrc('shot.png', null)).resolves.toBeNull();
     expect(bridge.readImageFile).not.toHaveBeenCalled();
@@ -55,6 +68,41 @@ describe('markdownImageSrc', () => {
   it('leaves other schemes to the caller', async () => {
     await expect(
       markdownImageSrc('file:///etc/passwd', '/work'),
+    ).resolves.toBeNull();
+    expect(bridge.readImageFile).not.toHaveBeenCalled();
+  });
+
+  // An assistant writing a local file in its own client's scheme is naming a
+  // path; the scheme is what its client intercepts, not something to read here.
+  it('reads the path inside a computer: destination', async () => {
+    bridge.readImageFile.mockResolvedValue({ mime: 'image/png', data: 'AAAA' });
+
+    await expect(
+      markdownImageSrc('computer:///home/me/a%20shot.png', '/work'),
+    ).resolves.toBe('data:image/png;base64,AAAA');
+    expect(bridge.readImageFile).toHaveBeenCalledWith(
+      '/home/me/a shot.png',
+      expect.any(Number),
+      '/work',
+    );
+  });
+
+  it('reads a computer: destination written with spaces', async () => {
+    bridge.readImageFile.mockResolvedValue({ mime: 'image/png', data: 'AAAA' });
+
+    await expect(
+      markdownImageSrc('computer:///home/me/a shot.png', '/work'),
+    ).resolves.toBe('data:image/png;base64,AAAA');
+    expect(bridge.readImageFile).toHaveBeenCalledWith(
+      '/home/me/a shot.png',
+      expect.any(Number),
+      '/work',
+    );
+  });
+
+  it('does not read a computer: destination naming another host', async () => {
+    await expect(
+      markdownImageSrc('computer://nas/share/a.png', '/work'),
     ).resolves.toBeNull();
     expect(bridge.readImageFile).not.toHaveBeenCalled();
   });

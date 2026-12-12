@@ -18,6 +18,49 @@ const CACHE = new Map<string, string>();
 // A URL scheme at the start of a destination: `https:`, `mailto:`, `data:`.
 const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 
+// The scheme some assistants write a local file with: `computer:///abs/path`.
+// Their own client intercepts it, so nothing registers it as a protocol. An
+// answer carrying one is naming a path, and the path is the part that means
+// anything here.
+const COMPUTER = /^computer:/i;
+
+/**
+ * The local path a `computer:` destination names, or `null` for anything else.
+ *
+ * Only the empty-host form is taken. `computer://host/path` would name a
+ * location on another machine, which nothing here can read.
+ */
+function computerPath(src: string): string | null {
+  if (!COMPUTER.test(src)) return null;
+
+  let url: URL;
+  try {
+    url = new URL(src);
+  } catch {
+    return null;
+  }
+  if (url.host || !url.pathname.startsWith('/')) return null;
+
+  return url.pathname;
+}
+
+/**
+ * The name on disk a destination names.
+ *
+ * A markdown destination is a URL, and the pipeline percent-encodes it on the
+ * way out: a file whose name holds a space reaches this point as `%20`. An
+ * assistant that writes its own URL-shaped path gets there the same way, so the
+ * escapes have to be undone exactly once before the file can be found. A
+ * destination that is not valid encoding is taken as written.
+ */
+function decodePath(path: string): string {
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path;
+  }
+}
+
 /**
  * Whether a Markdown image destination can be loaded without reading a file.
  *
@@ -57,18 +100,22 @@ export async function markdownImageSrc(
   if (!src) return null;
   const direct = directImageSrc(src);
   if (direct !== null) return direct;
+  // A destination written in an assistant's own file scheme names a path; the
+  // scheme itself is dropped, since only the path can be read.
+  const destination = computerPath(src) ?? src;
   // Any other scheme — `file:`, `blob:`, an app protocol — is left alone rather
   // than handed to the host as if it were a path.
-  if (SCHEME.test(src)) return null;
+  if (SCHEME.test(destination)) return null;
+  const path = decodePath(destination);
   // A relative path has nothing to resolve against without a session directory.
-  if (base === null && !src.startsWith('/')) return null;
+  if (base === null && !path.startsWith('/')) return null;
 
-  const key = `${base ?? ''}\u0000${src}`;
+  const key = `${base ?? ''}\u0000${path}`;
   const cached = CACHE.get(key);
   if (cached !== undefined) return cached;
 
   try {
-    const file = await readImageFile(src, MAX_BYTES, base);
+    const file = await readImageFile(path, MAX_BYTES, base);
     const url = `data:${file.mime};base64,${file.data}`;
     CACHE.set(key, url);
     return url;

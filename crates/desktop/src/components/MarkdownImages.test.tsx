@@ -1,0 +1,85 @@
+// @vitest-environment jsdom
+//
+// An image in a message reaches `<img>` through the host, so these tests watch
+// what the host is asked for: the destination a message wrote has to survive the
+// markdown pipeline as a path that exists on disk.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createRoot, type Root } from 'react-dom/client';
+import { act } from 'react';
+
+const bridge = vi.hoisted(() => ({ readImageFile: vi.fn() }));
+
+vi.mock('@/lib/acp', () => ({ readImageFile: bridge.readImageFile }));
+
+import { Markdown, MarkdownImageBase } from './Markdown';
+import { forgetMarkdownImages } from '@/lib/markdownImages';
+
+let container: HTMLDivElement;
+let root: Root;
+
+beforeEach(() => {
+  bridge.readImageFile.mockReset();
+  bridge.readImageFile.mockResolvedValue({ mime: 'image/png', data: 'AAAA' });
+  forgetMarkdownImages();
+  (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+});
+
+/**
+ * Renders a message with the session's directory known, and waits for the effect
+ * that asks the host for a local image.
+ */
+async function render(markdown: string, base: string | null = '/work') {
+  act(() => {
+    root.render(
+      <MarkdownImageBase base={base}>
+        <Markdown>{markdown}</Markdown>
+      </MarkdownImageBase>,
+    );
+  });
+  // A local path is read in an effect, so the host is asked a tick after the
+  // render returns; a remote image never asks at all.
+  await act(async () => {});
+}
+
+/** The destination the first read named, or undefined when nothing was read. */
+function requested(): string | undefined {
+  const calls = bridge.readImageFile.mock.calls;
+  return calls.length > 0 ? (calls[0][0] as string) : undefined;
+}
+
+describe('Markdown image destinations', () => {
+  it('reads a path written with a space as that path', async () => {
+    await render('![shot](/home/me/a shot.png)');
+
+    expect(requested()).toBe('/home/me/a shot.png');
+  });
+
+  // An assistant writing a URL-shaped path encodes the space, and the markdown
+  // pipeline encodes the destination again. The file is still the one without
+  // the escapes in its name.
+  it('reads a path written with %20 as the space it stands for', async () => {
+    await render('![shot](/home/me/a%20shot.png)');
+
+    expect(requested()).toBe('/home/me/a shot.png');
+  });
+
+  it('reads the path inside a computer: destination', async () => {
+    await render('![shot](computer:///home/me/a%20shot.png)');
+
+    expect(requested()).toBe('/home/me/a shot.png');
+  });
+
+  it('leaves a remote image alone', async () => {
+    await render('![shot](https://example.com/a.png)');
+
+    expect(bridge.readImageFile).not.toHaveBeenCalled();
+  });
+});
