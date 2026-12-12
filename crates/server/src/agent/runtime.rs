@@ -9,7 +9,7 @@ use srud_core::client::ModelClient;
 use srud_core::prompt;
 use srud_core::session::Session;
 use srud_core::session_store::SessionLogWriter;
-use srud_core::tools::ToolRegistry;
+use srud_core::tools::{ToolPolicy, ToolRegistry};
 use srud_core::types::TurnInput;
 use srud_protocol::acp::{AcpError, SessionId};
 use srud_protocol::error::{INTERNAL_ERROR, SESSION_BUSY};
@@ -29,6 +29,7 @@ pub(super) struct TurnRuntime {
     pub(super) sessions: Arc<SessionManager>,
     pub(super) hub: EventHub,
     pub(super) tools: Arc<ToolRegistry>,
+    pub(super) tool_policy: ToolPolicy,
     pub(super) model: Option<Arc<dyn ModelClient>>,
     pub(super) providers: Option<ModelProviders>,
     pub(super) active_sinks: Arc<Mutex<HashMap<SessionId, TurnSink>>>,
@@ -41,12 +42,15 @@ impl TurnRuntime {
     /// to the tool set and to the instruction is only known once it has
     /// connected, and the first turn waits for it.
     fn plan(&self, id: &SessionId) -> TurnPlan {
+        let mut profile = self
+            .sessions
+            .profile(id, &self.tool_policy)
+            .unwrap_or_default();
+        profile
+            .instructions
+            .extend(mcp_sections(&self.sessions, id));
         TurnPlan {
-            profile: AgentProfile {
-                instructions: mcp_sections(&self.sessions, id),
-                model: self.sessions.model(id),
-                tools: self.sessions.tool_policy(id).unwrap_or_default(),
-            },
+            profile,
             tools: tools_for(&self.sessions, &self.tools, id),
             model_label: model_label(self.providers.as_ref(), &self.sessions, id),
         }
@@ -63,11 +67,16 @@ impl TurnRuntime {
             .sessions
             .with_log(id)
             .ok_or_else(|| session_not_found(id))?;
+        let profile = self
+            .sessions
+            .profile(id, &self.tool_policy)
+            .ok_or_else(|| session_not_found(id))?;
+        let thinking = self.sessions.thinking(id);
         let client = resolve_client(
             self.model.as_ref(),
             self.providers.as_ref(),
-            &self.sessions,
-            id,
+            profile.model.as_deref(),
+            thinking.as_deref(),
         )?;
         Ok(TurnRun {
             runtime: self.clone(),
@@ -249,6 +258,7 @@ impl Agent {
             sessions: Arc::clone(&self.sessions),
             hub: self.hub.clone(),
             tools: Arc::clone(&self.tools),
+            tool_policy: self.tool_policy.clone(),
             model: self.model.clone(),
             providers: self.providers.clone(),
             active_sinks: Arc::clone(&self.active_sinks),

@@ -446,6 +446,34 @@ async fn a_session_records_the_model_it_starts_on() {
 }
 
 #[tokio::test]
+async fn a_session_profile_carries_its_model_and_agent_policy() {
+    use srud_core::tools::{ToolId, ToolSource};
+
+    let (manager, _env) = manager();
+    let id = manager
+        .create(None, Some("openai/gpt-4o".to_string()))
+        .await
+        .expect("created");
+    let policy = ToolPolicy {
+        deny: vec![ToolId {
+            source: ToolSource::Builtin,
+            local: "shell".into(),
+        }],
+        ..ToolPolicy::default()
+    };
+
+    let profile = manager.profile(&id, &policy).expect("a live session");
+
+    assert_eq!(profile.model.as_deref(), Some("openai/gpt-4o"));
+    assert_eq!(
+        profile.tools.deny.len(),
+        1,
+        "an unprepared session falls back to the agent's policy"
+    );
+    assert!(profile.instructions.is_empty());
+}
+
+#[tokio::test]
 async fn a_session_created_with_no_model_records_none() {
     // No record at all, rather than a `null` a reader would have to tell
     // apart from a cleared selection.

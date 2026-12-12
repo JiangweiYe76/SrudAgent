@@ -30,8 +30,8 @@ use std::sync::Arc;
 pub(super) fn resolve_client(
     fixed: Option<&Arc<dyn ModelClient>>,
     providers: Option<&ModelProviders>,
-    sessions: &SessionManager,
-    id: &SessionId,
+    reference: Option<&str>,
+    thinking: Option<&str>,
 ) -> Result<Arc<dyn ModelClient>, AcpError> {
     // The client the host fixed at construction, when it fixed one.
     let fixed = || {
@@ -52,7 +52,7 @@ pub(super) fn resolve_client(
     // path a session takes when nobody has chosen its model yet, or when the
     // configured default names something that is no longer there. Saying so
     // is more use than running on a model nobody asked for.
-    let Some(reference) = sessions.model(id) else {
+    let Some(reference) = reference else {
         return fixed().map_err(|_| {
             AcpError::new(
                 INVALID_PARAMS,
@@ -61,7 +61,7 @@ pub(super) fn resolve_client(
         });
     };
 
-    let (provider, model) = providers.store.resolve(&reference).map_err(|err| {
+    let (provider, model) = providers.store.resolve(reference).map_err(|err| {
         // The session names a model that is no longer configured. Refused
         // rather than quietly run on something else: a turn recorded under
         // one model while another answered would make the log a lie about
@@ -76,7 +76,7 @@ pub(super) fn resolve_client(
         .build(
             &provider,
             &model,
-            model.thinking_request(sessions.thinking(id)),
+            model.thinking_request(thinking.map(str::to_owned)),
         )
         .map_err(|err| {
             AcpError::new(
@@ -125,11 +125,16 @@ impl Agent {
     /// change between two turns of one session, and a turn has to run on
     /// whichever model was chosen when it started.
     pub(super) fn client_for(&self, id: &SessionId) -> Result<Arc<dyn ModelClient>, AcpError> {
+        let profile = self.sessions.profile(id, &self.tool_policy);
+        let reference = profile
+            .as_ref()
+            .and_then(|profile| profile.model.as_deref());
+        let thinking = self.sessions.thinking(id);
         resolve_client(
             self.model.as_ref(),
             self.providers.as_ref(),
-            &self.sessions,
-            id,
+            reference,
+            thinking.as_deref(),
         )
     }
 
