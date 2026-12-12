@@ -18,6 +18,10 @@ const CACHE = new Map<string, string>();
 // A URL scheme at the start of a destination: `https:`, `mailto:`, `data:`.
 const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 
+// A Windows drive, which the scheme rule above reads as a protocol of one
+// letter: `C:\shot.png` and `C:/shot.png` both name a file.
+const DRIVE = /^[a-z]:[\\/]/i;
+
 // The scheme some assistants write a local file with: `computer:///abs/path`.
 // Their own client intercepts it, so nothing registers it as a protocol. An
 // answer carrying one is naming a path, and the path is the part that means
@@ -41,17 +45,21 @@ function computerPath(src: string): string | null {
   }
   if (url.host || !url.pathname.startsWith('/')) return null;
 
-  return url.pathname;
+  // A URL path always starts with a slash, which a drive path must not carry:
+  // `computer:///C:/shot.png` names `C:/shot.png`.
+  const pathname = url.pathname;
+  return DRIVE.test(pathname.slice(1)) ? pathname.slice(1) : pathname;
 }
 
 /**
  * The name on disk a destination names.
  *
  * A markdown destination is a URL, and the pipeline percent-encodes it on the
- * way out: a file whose name holds a space reaches this point as `%20`. An
- * assistant that writes its own URL-shaped path gets there the same way, so the
- * escapes have to be undone exactly once before the file can be found. A
- * destination that is not valid encoding is taken as written.
+ * way out: a file whose name holds a space reaches this point as `%20`, and a
+ * Windows path reaches it with every separator escaped as `%5C`. An assistant
+ * that writes its own URL-shaped path gets there the same way, so the escapes
+ * have to be undone exactly once before the file can be found. A destination
+ * that is not valid encoding is taken as written.
  */
 function decodePath(path: string): string {
   try {
@@ -103,12 +111,16 @@ export async function markdownImageSrc(
   // A destination written in an assistant's own file scheme names a path; the
   // scheme itself is dropped, since only the path can be read.
   const destination = computerPath(src) ?? src;
-  // Any other scheme — `file:`, `blob:`, an app protocol — is left alone rather
-  // than handed to the host as if it were a path.
-  if (SCHEME.test(destination)) return null;
+  // Decoded before the scheme is read, because the pipeline escapes the
+  // characters a Windows path is written with: `C:\shot.png` arrives as
+  // `C:%5Cshot.png`, which only looks like a path once the escapes are gone.
   const path = decodePath(destination);
+  // Any other scheme — `file:`, `blob:`, an app protocol — is left alone rather
+  // than handed to the host as if it were a path. A drive letter is the one
+  // thing the scheme rule would mistake for one.
+  if (SCHEME.test(path) && !DRIVE.test(path)) return null;
   // A relative path has nothing to resolve against without a session directory.
-  if (base === null && !path.startsWith('/')) return null;
+  if (base === null && !path.startsWith('/') && !DRIVE.test(path)) return null;
 
   const key = `${base ?? ''}\u0000${path}`;
   const cached = CACHE.get(key);

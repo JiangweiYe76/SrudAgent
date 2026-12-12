@@ -77,6 +77,28 @@ describe('Markdown image destinations', () => {
     expect(requested()).toBe('/home/me/a shot.png');
   });
 
+  // A drive letter reads like a one-letter scheme, and the pipeline escapes the
+  // separators on the way out, so both rules have to let the path through.
+  it('reads a windows path with backslashes', async () => {
+    await render('![shot](C:\\Users\\me\\shot.png)');
+
+    expect(requested()).toBe('C:\\Users\\me\\shot.png');
+  });
+
+  it('reads a windows path inside a computer: destination', async () => {
+    await render('![shot](computer:///C:/Users/me/shot.png)');
+
+    expect(requested()).toBe('C:/Users/me/shot.png');
+  });
+
+  // The space rules out a destination as written, so the reference is rebuilt
+  // from the text it was left in before either of the above applies.
+  it('reads a windows path that holds a space', async () => {
+    await render('![shot](C:\\Users\\me\\My Shot.png)');
+
+    expect(requested()).toBe('C:\\Users\\me\\My Shot.png');
+  });
+
   it('leaves a remote image alone', async () => {
     await render('![shot](https://example.com/a.png)');
 

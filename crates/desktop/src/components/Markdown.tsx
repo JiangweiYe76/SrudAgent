@@ -277,18 +277,23 @@ type MarkdownOptions = ComponentProps<typeof ReactMarkdown>;
 const HIGHLIGHT_LANGUAGES = { ...common, mermaid: mermaidLang };
 
 /**
- * The URL cleaning the renderer applies before a destination reaches an element.
+ * The destinations an image's `src` keeps for the component to resolve.
  *
- * The default accepts web schemes only, which drops the `data:` URL an inline
- * image is written as and the `computer:` scheme an assistant writes a local
- * file with. Both are kept on an image's `src`, where the component resolves
- * them itself: `data:` is bytes and `computer:` is read as the path inside it.
- * Neither can run anything, and every other destination keeps the default rule,
- * so a `data:` or `file:` **link** stays empty.
+ * The default rule accepts web schemes only, which drops the three ways a
+ * message names an image the webview can reach on its own: the `data:` URL an
+ * inline image is written as, the `computer:` scheme an assistant writes a
+ * local file with, and a Windows drive path, whose `C:` reads as a one-letter
+ * protocol. The component reads all three itself — bytes, a path, a path — and
+ * none of them can run anything. Every other destination keeps the default
+ * rule, so a `data:` or `file:` **link** still stays empty.
  */
+const KEPT_SRC = /^(data:image\/|computer:)/i;
+
+// A drive path, which the pipeline escapes to `C:%5C…` on the way out.
+const DRIVE_SRC = /^[a-z]:([\\/]|%5c)/i;
+
 const URL_TRANSFORM: UrlTransform = (url, key) => {
-  if (key === 'src' && (/^data:image\//i.test(url) || /^computer:/i.test(url)))
-    return url;
+  if (key === 'src' && (KEPT_SRC.test(url) || DRIVE_SRC.test(url))) return url;
   return defaultUrlTransform(url);
 };
 

@@ -107,6 +107,56 @@ describe('markdownImageSrc', () => {
     expect(bridge.readImageFile).not.toHaveBeenCalled();
   });
 
+  // A drive letter is the one prefix the scheme rule would read as a protocol.
+  it('reads a windows path written with backslashes', async () => {
+    bridge.readImageFile.mockResolvedValue({ mime: 'image/png', data: 'AAAA' });
+
+    await expect(
+      markdownImageSrc('C:\\Users\\me\\shot.png', '/work'),
+    ).resolves.toBe('data:image/png;base64,AAAA');
+    expect(bridge.readImageFile).toHaveBeenCalledWith(
+      'C:\\Users\\me\\shot.png',
+      expect.any(Number),
+      '/work',
+    );
+  });
+
+  it('reads a windows path the pipeline escaped', async () => {
+    bridge.readImageFile.mockResolvedValue({ mime: 'image/png', data: 'AAAA' });
+
+    await expect(
+      markdownImageSrc('C:%5CUsers%5Cme%5Cshot.png', '/work'),
+    ).resolves.toBe('data:image/png;base64,AAAA');
+    expect(bridge.readImageFile).toHaveBeenCalledWith(
+      'C:\\Users\\me\\shot.png',
+      expect.any(Number),
+      '/work',
+    );
+  });
+
+  it('reads a computer: destination naming a drive', async () => {
+    bridge.readImageFile.mockResolvedValue({ mime: 'image/png', data: 'AAAA' });
+
+    await expect(
+      markdownImageSrc('computer:///C:/Users/me/shot.png', '/work'),
+    ).resolves.toBe('data:image/png;base64,AAAA');
+    expect(bridge.readImageFile).toHaveBeenCalledWith(
+      'C:/Users/me/shot.png',
+      expect.any(Number),
+      '/work',
+    );
+  });
+
+  // A drive path is absolute, so a message rendered outside a session can still
+  // resolve one.
+  it('reads a windows path with no session directory', async () => {
+    bridge.readImageFile.mockResolvedValue({ mime: 'image/png', data: 'AAAA' });
+
+    await expect(markdownImageSrc('C:/Users/me/shot.png', null)).resolves.toBe(
+      'data:image/png;base64,AAAA',
+    );
+  });
+
   it('reports a refused path as no image', async () => {
     bridge.readImageFile.mockRejectedValue({ kind: 'unreadable' });
 
