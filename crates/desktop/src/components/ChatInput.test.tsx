@@ -124,6 +124,23 @@ function pasteEmpty() {
   return event;
 }
 
+// A clipboard carrying text only — a message copied from elsewhere, with no
+// bytes and no file behind it.
+function pasteText(text: string) {
+  const event = new Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(event, 'clipboardData', {
+    value: {
+      items: [],
+      files: [],
+      getData: (type: string) => (type === 'text/plain' ? text : ''),
+    },
+  });
+  act(() => {
+    box().dispatchEvent(event);
+  });
+  return event;
+}
+
 describe('ChatInput', () => {
   it('shows the draft it is given', () => {
     render({ value: 'half a thought' });
@@ -211,6 +228,24 @@ describe('ChatInput', () => {
       path: '/home/me/a shot.png',
       limit: 10 * 1024 * 1024,
     });
+  });
+
+  it('pastes a message containing an image path as text', () => {
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      value: {},
+      configurable: true,
+    });
+    const onAttachmentsChange = vi.fn();
+    render({ onAttachmentsChange });
+
+    const event = pasteText(
+      'look at this image:\n/home/me/a shot.png\nand tell me what it shows',
+    );
+
+    // The path is part of a message, not a file the clipboard named: taking the
+    // paste over would swallow everything the user meant to write.
+    expect(event.defaultPrevented).toBe(false);
+    expect(onAttachmentsChange).not.toHaveBeenCalled();
   });
 
   it('asks the host for a paste that arrives empty', async () => {
