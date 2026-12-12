@@ -19,7 +19,13 @@ import {
   Terminal,
   Wrench,
 } from 'lucide-react';
-import type { Attachment, ContextBlock, Step, Turn } from '@/lib/types';
+import type {
+  Attachment,
+  ContextBlock,
+  Step,
+  ToolCall,
+  Turn,
+} from '@/lib/types';
 import { t } from '@/lib/i18n';
 import { imageSrc } from '@/lib/images';
 import { Markdown, MarkdownImageBase } from '@/components/Markdown';
@@ -438,6 +444,105 @@ interface TurnViewProps {
   onPreview: (image: Attachment) => void;
 }
 
+/**
+ * One tool call, folded until it has something to show.
+ *
+ * A call arrives named and empty, then its arguments, then its result. File
+ * changes and images ride with the result, which lands after the card is
+ * already mounted, so an initial open state cannot see them. They open the card
+ * when they arrive; a reader can fold it again.
+ */
+const ToolCallCard = memo(function ToolCallCard({
+  call,
+  onUserToggle,
+  onPreview,
+}: {
+  call: ToolCall;
+  onUserToggle: () => void;
+  onPreview: (image: Attachment) => void;
+}) {
+  const media = (call.diffs?.length ?? 0) + (call.images?.length ?? 0);
+  const [open, setOpen] = useState(media > 0);
+
+  useEffect(() => {
+    if (media > 0) setOpen(true);
+  }, [media]);
+
+  return (
+    <Collapsible
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        onUserToggle();
+      }}
+    >
+      <div className="rounded-lg border border-border bg-muted text-[12.5px]">
+        <CollapsibleTrigger className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left">
+          <Wrench className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          <span className="font-mono shrink-0 text-foreground">
+            {call.title ?? call.name}
+          </span>
+          {/* The same mark the thinking header uses, and in the same
+                place: a spacer, then the dots against the chevron.
+                A call whose arguments are a whole file is most of
+                the wait, and there is nothing to show for it until
+                they land. */}
+          {call.pending ? (
+            <>
+              <span className="flex-1" />
+              <ThinkingDots />
+            </>
+          ) : (
+            <span className="min-w-0 flex-1 truncate text-muted-foreground">
+              {call.args}
+            </span>
+          )}
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform [[data-state=open]_&]:rotate-180" />
+        </CollapsibleTrigger>
+        {/* Both sides, because the collapsed row shows the arguments and
+              nothing else: a reader who opens a call to see what
+              came back finds only what went in. The two payloads
+              are both JSON and look alike, so each is labelled. */}
+        {/* What changed first, then the raw payloads of how. */}
+        <CollapsibleContent className="flex max-h-[min(28rem,50dvh)] flex-col gap-3 overflow-y-auto overscroll-contain border-t border-border px-3 py-2">
+          {call.diffs?.map((diff, i) => (
+            <DiffBlock key={`${i}-${diff.path}`} diff={diff} />
+          ))}
+          {call.images && call.images.length > 0 && (
+            <div className="flex flex-wrap gap-2">
+              {call.images.map((image) => (
+                <button
+                  key={image.id}
+                  type="button"
+                  onClick={() => onPreview(image)}
+                  title={t('chat.image.preview')}
+                  aria-label={t('chat.image.preview')}
+                  className="h-24 w-24 cursor-zoom-in overflow-hidden rounded-lg border border-border"
+                >
+                  <img
+                    src={imageSrc(image)}
+                    alt=""
+                    decoding="async"
+                    loading="lazy"
+                    className="h-full w-full object-cover"
+                  />
+                </button>
+              ))}
+            </div>
+          )}
+          <JsonBlock label={t('toolCall.input')} value={call.args} />
+          <JsonBlock
+            label={t('toolCall.output')}
+            value={call.result ?? ''}
+            fallback={t('toolCall.noResult')}
+            isError={call.isError}
+          />
+        </CollapsibleContent>
+      </div>
+    </Collapsible>
+  );
+});
+
 // One turn of the transcript. The store replaces only the turn an update names,
 // so every other turn keeps its object and memo skips it as new tokens arrive.
 const TurnView = memo(function TurnView({
@@ -559,80 +664,12 @@ const TurnView = memo(function TurnView({
             </MessageContextMenu>
           )}
           {step.toolCalls.map((tc) => (
-            /* A call that reports file changes opens on them: the diff
-                 is what the call did, and a reader should not have to
-                 dig for it. */
-            <Collapsible
+            <ToolCallCard
               key={tc.id}
-              defaultOpen={
-                (tc.diffs?.length ?? 0) > 0 || (tc.images?.length ?? 0) > 0
-              }
-              onOpenChange={onUserToggle}
-            >
-              <div className="rounded-lg border border-border bg-muted text-[12.5px]">
-                <CollapsibleTrigger className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left">
-                  <Wrench className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                  <span className="font-mono shrink-0 text-foreground">
-                    {tc.title ?? tc.name}
-                  </span>
-                  {/* The same mark the thinking header uses, and in the same
-                        place: a spacer, then the dots against the chevron.
-                        A call whose arguments are a whole file is most of
-                        the wait, and there is nothing to show for it until
-                        they land. */}
-                  {tc.pending ? (
-                    <>
-                      <span className="flex-1" />
-                      <ThinkingDots />
-                    </>
-                  ) : (
-                    <span className="min-w-0 flex-1 truncate text-muted-foreground">
-                      {tc.args}
-                    </span>
-                  )}
-                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform [[data-state=open]_&]:rotate-180" />
-                </CollapsibleTrigger>
-                {/* Both sides, because the collapsed row shows the arguments and
-                      nothing else: a reader who opens a call to see what
-                      came back finds only what went in. The two payloads
-                      are both JSON and look alike, so each is labelled. */}
-                {/* What changed first, then the raw payloads of how. */}
-                <CollapsibleContent className="flex max-h-[min(28rem,50dvh)] flex-col gap-3 overflow-y-auto overscroll-contain border-t border-border px-3 py-2">
-                  {tc.diffs?.map((diff, i) => (
-                    <DiffBlock key={`${i}-${diff.path}`} diff={diff} />
-                  ))}
-                  {tc.images && tc.images.length > 0 && (
-                    <div className="flex flex-wrap gap-2">
-                      {tc.images.map((image) => (
-                        <button
-                          key={image.id}
-                          type="button"
-                          onClick={() => onPreview(image)}
-                          title={t('chat.image.preview')}
-                          aria-label={t('chat.image.preview')}
-                          className="h-24 w-24 cursor-zoom-in overflow-hidden rounded-lg border border-border"
-                        >
-                          <img
-                            src={imageSrc(image)}
-                            alt=""
-                            decoding="async"
-                            loading="lazy"
-                            className="h-full w-full object-cover"
-                          />
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  <JsonBlock label={t('toolCall.input')} value={tc.args} />
-                  <JsonBlock
-                    label={t('toolCall.output')}
-                    value={tc.result ?? ''}
-                    fallback={t('toolCall.noResult')}
-                    isError={tc.isError}
-                  />
-                </CollapsibleContent>
-              </div>
-            </Collapsible>
+              call={tc}
+              onUserToggle={onUserToggle}
+              onPreview={onPreview}
+            />
           ))}
         </div>
       ))}
