@@ -68,6 +68,8 @@ pub struct ReadLog {
 /// line must not cost the reader every other line, which is the difference
 /// between a partially-read session and no session at all.
 pub async fn read(path: impl AsRef<Path>) -> Result<ReadLog, io::Error> {
+    let path = path.as_ref();
+    let attachments = super::attachments::directory_for(path);
     let file = tokio::fs::File::open(path).await?;
     let mut lines = BufReader::new(file).lines();
 
@@ -80,11 +82,15 @@ pub async fn read(path: impl AsRef<Path>) -> Result<ReadLog, io::Error> {
             continue;
         }
         match serde_json::from_str::<Logged>(&line) {
-            Ok(logged) => log.entries.push(ReadEntry {
-                line: number,
-                time: logged.time,
-                event: logged.event,
-            }),
+            Ok(logged) => {
+                let mut event = logged.event;
+                super::attachments::resolve(&mut event, &attachments).await;
+                log.entries.push(ReadEntry {
+                    line: number,
+                    time: logged.time,
+                    event,
+                });
+            }
             Err(_) => log.skipped.push(SkippedLine {
                 line: number,
                 text: line,

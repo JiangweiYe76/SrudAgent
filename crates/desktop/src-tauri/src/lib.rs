@@ -28,6 +28,7 @@ use srud_protocol::acp::{
     AcpError, JsonRpcMessage, Notification, RequestId, Response, SessionNotification,
 };
 use srud_protocol::error::{INTERNAL_ERROR, INVALID_PARAMS};
+use srud_protocol::srud::methods::Modality;
 use srud_protocol::transport::tauri::{
     NotifyBody, RpcClientNotification, RpcNotify, RpcRequest, RPC_NOTIFY_EVENT,
 };
@@ -85,7 +86,8 @@ impl ModelFactory for ChatFactory {
     ) -> Result<Arc<dyn ModelClient>, ModelError> {
         let settings = ClientConfig::new(provider.api_key.clone(), model.id.clone())
             .with_base_url(provider.base_url.clone())
-            .with_thinking(thinking);
+            .with_thinking(thinking)
+            .with_images(model.modalities.contains(&Modality::Image));
         Ok(Arc::new(ChatClient::new(settings)))
     }
 }
@@ -438,17 +440,29 @@ fn is_image_path(path: &std::path::Path) -> bool {
     path.is_absolute() && image_mime(path).is_some()
 }
 
-/// Reads an image the clipboard named by path.
+/// Reads an image named by path, from the clipboard or from a message.
 ///
 /// Some Linux clipboards carry a file path rather than the image bytes, and a
-/// webview cannot open the file behind a `file://` path on its own. Only image
-/// extensions are read, and only up to `limit` bytes, which is the size the
-/// composer is willing to send.
+/// webview cannot open the file behind a `file://` path on its own. An answer
+/// that references a local image has the same problem, so `base` resolves a
+/// relative path against the session's working directory.
+///
+/// Only image extensions are read, and only up to `limit` bytes: a model that
+/// names a text file gets nothing back rather than its contents.
 #[tauri::command]
-fn read_image_file(path: String, limit: u64) -> Result<ImageFile, ImageReadError> {
-    let path = std::path::PathBuf::from(path);
-    if !path.is_absolute() {
-        return Err(ImageReadError::unreadable());
+fn read_image_file(
+    path: String,
+    limit: u64,
+    base: Option<String>,
+) -> Result<ImageFile, ImageReadError> {
+    let mut path = std::path::PathBuf::from(path);
+    if path.is_relative() {
+        // The clipboard always hands over an absolute path; only a message can
+        // name one relative to where the session works.
+        let Some(base) = base else {
+            return Err(ImageReadError::unreadable());
+        };
+        path = std::path::PathBuf::from(base).join(path);
     }
     let Some(mime) = image_mime(&path) else {
         return Err(ImageReadError::unreadable());
@@ -520,7 +534,7 @@ fn linux_clipboard(limit: u64) -> Result<ClipboardContent, ImageReadError> {
         let Some(path) = path_of_uri(uri.as_str()) else {
             continue;
         };
-        match read_image_file(path, limit) {
+        match read_image_file(path, limit, None) {
             Ok(image) => {
                 return Ok(ClipboardContent::Image {
                     mime: image.mime,
@@ -558,7 +572,9 @@ fn linux_clipboard(limit: u64) -> Result<ClipboardContent, ImageReadError> {
     // A path the webview could not see either: read it rather than paste it.
     let path = path_of_uri(&text).unwrap_or_else(|| text.to_string());
     if is_image_path(std::path::Path::new(&path)) {
-        let image = read_image_file(path, limit)?;
+        // A clipboard path is always absolute: there is no session behind a
+        // paste, so nothing would give a relative one a base.
+        let image = read_image_file(path, limit, None)?;
         return Ok(ClipboardContent::Image {
             mime: image.mime,
             data: image.data,

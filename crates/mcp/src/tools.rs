@@ -136,14 +136,21 @@ impl AgentTool for McpTool {
     }
 }
 
-/// Turns what a server returned into the text the model reads.
+/// Turns what a server returned into the text and images the model reads.
 fn outcome_of(result: CallToolResult) -> ToolOutcome {
+    let mut images = Vec::new();
     let mut parts: Vec<String> = result
         .content
         .iter()
         .map(|block| match block {
             ContentBlock::Text(text) => text.text.clone(),
-            ContentBlock::Image(image) => format!("[image: {}]", image.mime_type),
+            ContentBlock::Image(image) => {
+                images.push(srud_core::types::ImagePart::inline(
+                    image.mime_type.clone(),
+                    image.data.clone(),
+                ));
+                format!("[image: {}]", image.mime_type)
+            }
             ContentBlock::Audio(audio) => format!("[audio: {}]", audio.mime_type),
             ContentBlock::Resource(resource) => match &resource.resource {
                 rmcp::model::ResourceContents::TextResourceContents { text, .. } => text.clone(),
@@ -166,11 +173,12 @@ fn outcome_of(result: CallToolResult) -> ToolOutcome {
     let output = parts.join("\n");
     // A refusal is marked the way every other failed tool marks one: the model
     // reads the text, not the `is_error` flag beside it.
-    if result.is_error.unwrap_or(false) {
+    let outcome = if result.is_error.unwrap_or(false) {
         ToolOutcome::failure(failure_text(output, None))
     } else {
         ToolOutcome::success(output)
-    }
+    };
+    outcome.with_images(images)
 }
 
 /// The name the model calls a server's tool by: `mcp__<server>__<tool>`.
@@ -231,6 +239,11 @@ mod tests {
         ]));
 
         assert_eq!(outcome.output, "[image: image/png]\n[audio: audio/wav]");
+        let [image] = outcome.images.as_slice() else {
+            panic!("expected one image, got {:?}", outcome.images);
+        };
+        assert_eq!(image.mime, "image/png");
+        assert_eq!(image.data, "Zm9v");
     }
 
     #[test]

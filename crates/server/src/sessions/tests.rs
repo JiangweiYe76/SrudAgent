@@ -806,6 +806,7 @@ fn a_lost_background_job_is_reported_from_history() {
             call_id: "c1".into(),
             output: r#"{"status":"running","job_id":"job-3","output":"","lossy":false}"#.into(),
             is_error: false,
+            images: Vec::new(),
         },
         ResponseItem::user("still there?"),
     ];
@@ -828,6 +829,7 @@ fn a_job_whose_completion_was_delivered_is_not_reported_lost() {
             call_id: "c1".into(),
             output: r#"{"status":"running","job_id":"job-3","output":"","lossy":false}"#.into(),
             is_error: false,
+            images: Vec::new(),
         },
         ResponseItem::user(
             "<job-result>\n  <job id=\"job-3\" kind=\"shell\" status=\"completed\">\
@@ -851,6 +853,7 @@ fn a_job_the_model_already_handled_is_not_reported_lost() {
             output: r#"{"status":"running","job_id":"job-3","output":"","lossy":false}"#
                 .into(),
             is_error: false,
+            images: Vec::new(),
         },
         // The model read job-3's terminal state through `job_output`.
         ResponseItem::FunctionCallOutput {
@@ -858,6 +861,7 @@ fn a_job_the_model_already_handled_is_not_reported_lost() {
             output: r#"{"job":{"id":"job-3","kind":"shell","label":"npm test","status":"completed","detail":"exit code: 0"},"output":"","truncated":false,"lossy":false}"#
                 .into(),
             is_error: false,
+            images: Vec::new(),
         },
         ResponseItem::FunctionCall {
             call_id: "c3".into(),
@@ -869,6 +873,7 @@ fn a_job_the_model_already_handled_is_not_reported_lost() {
             output: r#"{"status":"running","job_id":"job-4","output":"","lossy":false}"#
                 .into(),
             is_error: false,
+            images: Vec::new(),
         },
         // The model stopped job-4 itself, so its notice was suppressed.
         ResponseItem::FunctionCallOutput {
@@ -876,6 +881,7 @@ fn a_job_the_model_already_handled_is_not_reported_lost() {
             output: r#"{"outcome":"cancellation-requested","job":{"id":"job-4","kind":"shell","label":"sleep 500","status":"running","detail":null}}"#
                 .into(),
             is_error: false,
+            images: Vec::new(),
         },
     ];
 
@@ -894,6 +900,7 @@ fn a_finished_shell_result_names_no_job() {
             call_id: "c1".into(),
             output: r#"{"stdout":"a\n","stderr":"","truncated":false}"#.into(),
             is_error: false,
+            images: Vec::new(),
         },
     ];
 

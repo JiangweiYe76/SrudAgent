@@ -163,6 +163,7 @@ impl<'a> Journal<'a> {
                 call_id: call_id.clone(),
                 output: outcome.output.clone(),
                 is_error: outcome.is_error,
+                images: outcome.images.clone(),
             },
             Some(Event::ToolCallEnd {
                 call_id,

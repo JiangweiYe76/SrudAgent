@@ -52,6 +52,7 @@ pub struct ChatClient {
     client: Client<OpenAIConfig>,
     model: String,
     thinking: Option<ThinkingRequest>,
+    supports_images: bool,
 }
 
 impl ChatClient {
@@ -59,11 +60,13 @@ impl ChatClient {
     #[must_use]
     pub fn new(settings: ClientConfig) -> Self {
         let thinking = settings.thinking.clone();
+        let supports_images = settings.supports_images;
         let (client, model) = connect(settings);
         Self {
             client,
             model,
             thinking,
+            supports_images,
         }
     }
 
@@ -90,6 +93,7 @@ impl ModelClient for ChatClient {
         request: ModelRequest,
         cancel: CancellationToken,
     ) -> Result<ModelStream, ModelError> {
+        let request = super::without_images(request, self.supports_images);
         let mut body = serde_json::to_value(to_request(&self.model, &request))
             .map_err(|error| ModelError::Config(error.to_string()))?;
         if let Some(thinking) = &self.thinking {
@@ -413,6 +417,27 @@ fn to_messages(items: &[ModelRequestItem]) -> Vec<ChatCompletionRequestMessage> 
                 name,
                 arguments,
             } => push_tool_call(&mut messages, call_id, name, arguments),
+            // A tool message can carry text only, so images a tool returned
+            // follow it as a user message instead.
+            ModelRequestItem::FunctionCallOutput {
+                call_id,
+                output,
+                images,
+            } if !images.is_empty() => {
+                messages.push(ChatCompletionRequestMessage::Tool(
+                    ChatCompletionRequestToolMessage {
+                        content: ChatCompletionRequestToolMessageContent::Text(output.clone()),
+                        tool_call_id: call_id.clone(),
+                    },
+                ));
+                push_user_part(
+                    &mut messages,
+                    text_part("Images returned by the tool call:"),
+                );
+                for image in images {
+                    push_user_part(&mut messages, image_part(&image.mime, &image.data));
+                }
+            }
             item => messages.push(to_message(item)),
         }
     }
@@ -541,7 +566,15 @@ fn to_message(item: &ModelRequestItem) -> ChatCompletionRequestMessage {
             )]),
             ..Default::default()
         }),
-        ModelRequestItem::FunctionCallOutput { call_id, output } => {
+        ModelRequestItem::FunctionCallOutput {
+            call_id,
+            output,
+            images,
+        } => {
+            debug_assert!(
+                images.is_empty(),
+                "tool images are appended by to_messages, not by to_message"
+            );
             ChatCompletionRequestMessage::Tool(ChatCompletionRequestToolMessage {
                 content: ChatCompletionRequestToolMessageContent::Text(output.clone()),
                 tool_call_id: call_id.clone(),
@@ -999,6 +1032,7 @@ mod tests {
                 ModelRequestItem::FunctionCallOutput {
                     call_id: "c1".into(),
                     output: "contents".into(),
+                    images: Vec::new(),
                 },
             ],
             tools: Vec::new(),
@@ -1021,6 +1055,39 @@ mod tests {
     }
 
     #[test]
+    fn tool_images_follow_their_tool_message_as_a_user_message() {
+        let request = ModelRequest {
+            items: vec![
+                ModelRequestItem::FunctionCall {
+                    call_id: "c1".into(),
+                    name: "read_image".into(),
+                    arguments: "{}".into(),
+                },
+                ModelRequestItem::FunctionCallOutput {
+                    call_id: "c1".into(),
+                    output: "Loaded image shot.png (image/png, 3 bytes).".into(),
+                    images: vec![srud_core::types::ImagePart::inline("image/png", "AAAA")],
+                },
+            ],
+            tools: Vec::new(),
+            instructions: None,
+        };
+
+        let messages = serde_json::to_value(&to_request("gpt-x", &request).messages)
+            .expect("messages serialize");
+
+        assert_eq!(messages[0]["role"], "assistant");
+        assert_eq!(messages[1]["role"], "tool");
+        assert_eq!(messages[2]["role"], "user");
+        assert_eq!(messages[2]["content"][0]["type"], "text");
+        assert_eq!(messages[2]["content"][1]["type"], "image_url");
+        assert!(messages[2]["content"][1]["image_url"]["url"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,"));
+    }
+
+    #[test]
     fn parallel_calls_share_one_assistant_message() {
         let request = ModelRequest {
             items: vec![
@@ -1037,10 +1104,12 @@ mod tests {
                 ModelRequestItem::FunctionCallOutput {
                     call_id: "c1".into(),
                     output: "a".into(),
+                    images: Vec::new(),
                 },
                 ModelRequestItem::FunctionCallOutput {
                     call_id: "c2".into(),
                     output: "b".into(),
+                    images: Vec::new(),
                 },
             ],
             tools: Vec::new(),

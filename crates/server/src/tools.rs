@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use srud_core::tools::{
     edit::EditTool, grep::GrepTool, job::JobKillTool, job::JobOutputTool, read::ReadTool,
-    shell::ShellTool, skill::SkillTool, write::WriteTool, Diagnostic, DuplicateTool,
-    RegisteredTool, Risk, Tool, ToolPolicy, ToolRegistry,
+    read_image::ReadImageTool, shell::ShellTool, skill::SkillTool, write::WriteTool, Diagnostic,
+    DuplicateTool, RegisteredTool, Risk, Tool, ToolPolicy, ToolRegistry,
 };
 
 /// The builtin tool set, kept apart so a session can assemble it with other
@@ -23,6 +23,7 @@ impl BuiltinSource {
     pub fn tools(&self) -> Vec<RegisteredTool> {
         let mut tools = Vec::new();
         add(&mut tools, Risk::ReadOnly, ReadTool);
+        add(&mut tools, Risk::ReadOnly, ReadImageTool);
         add(&mut tools, Risk::Writes, EditTool);
         add(&mut tools, Risk::Writes, WriteTool);
         add(&mut tools, Risk::Executes, ShellTool::default());
@@ -77,6 +78,10 @@ mod tests {
     fn the_standard_set_can_read_edit_write_search_and_run() {
         let tools = standard_tools();
         assert!(tools.contains("read"), "the read tool is registered");
+        assert!(
+            tools.contains("read_image"),
+            "the read_image tool is registered"
+        );
         assert!(tools.contains("edit"), "the edit tool is registered");
         assert!(tools.contains("write"), "the write tool is registered");
         assert!(tools.contains("shell"), "the shell tool is registered");

@@ -30,6 +30,38 @@ fn turn() -> TurnId {
 }
 
 #[tokio::test]
+async fn an_image_is_recorded_as_a_file_reference() {
+    let (writer, path) = fresh("attachment").await;
+    let _ = std::fs::remove_dir_all(path.with_extension("attachments"));
+    let item = ResponseItem::Image {
+        mime: "image/png".into(),
+        data: "YWJj".into(),
+        file: None,
+    };
+
+    writer
+        .record(&SessionEvent::item(turn(), None, item))
+        .await
+        .expect("the record is written");
+
+    let line = tokio::fs::read_to_string(&path).await.expect("the log");
+    assert!(!line.contains("YWJj"), "the bytes left the log");
+    assert!(
+        line.contains(".png"),
+        "the line names the attachment: {line}"
+    );
+
+    let log = read(&path).await.expect("the log reads back");
+    let SessionEvent::Item { item, .. } = &log.entries[0].event else {
+        panic!("expected an item");
+    };
+    let ResponseItem::Image { data, .. } = item else {
+        panic!("expected an image");
+    };
+    assert_eq!(data, "YWJj", "the bytes come back on read");
+}
+
+#[tokio::test]
 async fn writes_one_json_object_per_line() {
     let (writer, path) = fresh("lines").await;
     let turn_id = turn();
@@ -552,6 +584,7 @@ fn a_discarded_turn_takes_the_images_it_was_sent_with() {
     let image = ResponseItem::Image {
         mime: "image/png".into(),
         data: "AAAA".into(),
+        file: None,
     };
     let log = log_of(vec![
         opening(),
@@ -818,6 +851,7 @@ fn an_answered_call_is_left_alone() {
                 call_id: "call_1".into(),
                 output: "contents".into(),
                 is_error: false,
+                images: Vec::new(),
             },
         ),
         SessionEvent::TurnEnded {

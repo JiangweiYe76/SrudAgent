@@ -1604,10 +1604,7 @@ async fn a_re_answer_keeps_the_images_it_was_sent_with() {
     let session = session();
     let log = Volatile::new();
     let (tools, _calls) = tool_registry();
-    let shot = ImagePart {
-        mime: "image/png".into(),
-        data: "YWJj".into(),
-    };
+    let shot = ImagePart::inline("image/png", "YWJj");
 
     srud_core::run_turn(
         &session,
@@ -1639,6 +1636,7 @@ async fn a_re_answer_keeps_the_images_it_was_sent_with() {
             ResponseItem::Image {
                 mime: "image/png".into(),
                 data: "YWJj".into(),
+                file: None,
             },
         ][..],
         "cutting the answer leaves the text and the image"
@@ -1664,6 +1662,7 @@ async fn a_re_answer_keeps_the_images_it_was_sent_with() {
             ResponseItem::Image {
                 mime: "image/png".into(),
                 data: "YWJj".into(),
+                file: None,
             },
             ResponseItem::assistant("a second answer"),
         ][..],
@@ -1682,6 +1681,7 @@ async fn a_restored_session_keeps_the_images_beside_the_question() {
             ResponseItem::Image {
                 mime: "image/png".into(),
                 data: "YWJj".into(),
+                file: None,
             },
             ResponseItem::assistant("an answer"),
         ],

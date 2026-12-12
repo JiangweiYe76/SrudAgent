@@ -62,13 +62,52 @@ pub enum Op {
     Shutdown,
 }
 
-/// An image attached to a user turn.
+/// An image attached to a turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImagePart {
     /// MIME type of the encoded bytes, such as `image/png`.
     pub mime: String,
     /// Base64-encoded bytes, without the `data:` URL prefix.
+    ///
+    /// Empty when the bytes live in an attachment file named by [`Self::file`],
+    /// which is how a recorded image is kept small on disk.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub data: String,
+    /// The attachment file the bytes live in, relative to the session's
+    /// attachment directory.
+    ///
+    /// Set only by the log writer; a session loaded back into memory has the
+    /// bytes in [`Self::data`] as well.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+}
+
+impl ImagePart {
+    /// Builds an image whose bytes are in memory.
+    #[must_use]
+    pub fn inline(mime: impl Into<String>, data: impl Into<String>) -> Self {
+        Self {
+            mime: mime.into(),
+            data: data.into(),
+            file: None,
+        }
+    }
+
+    /// Builds an image whose bytes live in an attachment file.
+    #[must_use]
+    pub fn attachment(mime: impl Into<String>, file: impl Into<String>) -> Self {
+        Self {
+            mime: mime.into(),
+            data: String::new(),
+            file: Some(file.into()),
+        }
+    }
+
+    /// Whether the bytes are present.
+    #[must_use]
+    pub fn is_resolved(&self) -> bool {
+        !self.data.is_empty()
+    }
 }
 
 /// A single unit of user input.
@@ -240,7 +279,15 @@ pub enum ResponseItem {
     /// A conversational message.
     Message { role: Role, content: String },
     /// An image the user attached, recorded next to the message it belongs to.
-    Image { mime: String, data: String },
+    Image {
+        mime: String,
+        /// Base64-encoded bytes; empty when the bytes live in [`Self::Image::file`].
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        data: String,
+        /// The attachment file, relative to the session's attachment directory.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
+    },
     /// The model asking for a tool to run.
     FunctionCall {
         call_id: String,
@@ -258,6 +305,9 @@ pub enum ResponseItem {
         output: String,
         /// Whether the tool ran and failed.
         is_error: bool,
+        /// Images the tool returned beside its text, in result order.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<ImagePart>,
     },
     /// Model reasoning, when the provider returns it separately.
     Reasoning { content: String },
@@ -312,6 +362,7 @@ mod tests {
                 call_id: "call_1".into(),
                 output: "contents".into(),
                 is_error: false,
+                images: Vec::new(),
             },
             ResponseItem::Reasoning {
                 content: "thinking".into(),

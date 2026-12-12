@@ -336,6 +336,7 @@ mod tests {
                         call_id: "c1".into(),
                         output: "text".into(),
                         is_error: false,
+                        images: Vec::new(),
                     },
                 ),
                 "tool result",

@@ -17,11 +17,13 @@
 //! No index, no lookup, no recovery. This writes a log and reads it back; what a
 //! consumer builds from that is its own business.
 
+mod attachments;
 mod loader;
 mod read;
 mod summary;
 mod writer;
 
+pub use attachments::directory as attachments_dir;
 pub use loader::{load, load_running, LoadError, Loaded, TurnEnd};
 pub use read::{read, ReadEntry, ReadLog, SkipReason, SkippedLine};
 pub use summary::{origin, summarize, Origin, Summary};

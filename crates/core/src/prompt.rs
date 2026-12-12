@@ -239,10 +239,16 @@ fn to_request_item(item: &ResponseItem) -> Option<ModelRequestItem> {
             role: *role,
             content: content.clone(),
         }),
-        ResponseItem::Image { mime, data } => Some(ModelRequestItem::Image {
-            mime: mime.clone(),
-            data: data.clone(),
-        }),
+        // An image whose bytes could not be resolved is left out: an empty
+        // image part is a provider error, and the text around it still tells
+        // the story.
+        ResponseItem::Image { mime, data, .. } if !data.is_empty() => {
+            Some(ModelRequestItem::Image {
+                mime: mime.clone(),
+                data: data.clone(),
+            })
+        }
+        ResponseItem::Image { .. } => None,
         ResponseItem::FunctionCall {
             call_id,
             name,
@@ -255,13 +261,27 @@ fn to_request_item(item: &ResponseItem) -> Option<ModelRequestItem> {
         ResponseItem::FunctionCallOutput {
             call_id,
             output,
+            images,
             // Dropped at the boundary: the provider's shape has nowhere for it,
             // and the model reads the failure from the text.
             ..
-        } => Some(ModelRequestItem::FunctionCallOutput {
-            call_id: call_id.clone(),
-            output: output.clone(),
-        }),
+        } => {
+            let resolved: Vec<ImagePart> = images
+                .iter()
+                .filter(|image| image.is_resolved())
+                .cloned()
+                .collect();
+            let output = if resolved.len() == images.len() {
+                output.clone()
+            } else {
+                format!("{output}\n\n(image unavailable: attachment missing)")
+            };
+            Some(ModelRequestItem::FunctionCallOutput {
+                call_id: call_id.clone(),
+                output,
+                images: resolved,
+            })
+        }
         ResponseItem::Reasoning { .. } => None,
     }
 }
@@ -289,6 +309,7 @@ pub fn image_item(image: &ImagePart) -> ResponseItem {
     ResponseItem::Image {
         mime: image.mime.clone(),
         data: image.data.clone(),
+        file: image.file.clone(),
     }
 }
 
@@ -315,6 +336,7 @@ mod tests {
             call_id: "c1".into(),
             output: "hi".into(),
             is_error: false,
+            images: Vec::new(),
         });
 
         let request = build_prompt(&state, Vec::new(), &instruction());
@@ -340,10 +362,7 @@ mod tests {
     fn images_project_after_the_text_they_were_sent_with() {
         let mut state = SessionState::new();
         state.push(user_item("what is this?"));
-        state.push(image_item(&ImagePart {
-            mime: "image/png".into(),
-            data: "AAAA".into(),
-        }));
+        state.push(image_item(&ImagePart::inline("image/png", "AAAA")));
 
         let request = build_prompt(&state, Vec::new(), &instruction());
         assert_eq!(request.items.len(), 2);

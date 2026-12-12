@@ -99,7 +99,13 @@ pub fn to_session_update(
             call_id, result, ..
         } => {
             let content = diffs.take(&call_id);
-            tool_result(call_id, result.output, result.is_error, content)
+            tool_result(
+                call_id,
+                result.output,
+                &result.images,
+                result.is_error,
+                content,
+            )
         }
         Event::UsageRecorded { usage, .. } => {
             let Some(size) = context_size else {
@@ -323,6 +329,7 @@ fn tool_diffs(name: &str, arguments: &serde_json::Value) -> Vec<ToolCallContent>
 fn tool_result(
     call_id: String,
     output: String,
+    images: &[srud_core::types::ImagePart],
     is_error: bool,
     mut content: Vec<ToolCallContent>,
 ) -> SessionUpdate {
@@ -334,6 +341,16 @@ fn tool_result(
     content.push(ToolCallContent::Content(
         srud_protocol::acp::ToolCallContentBlock::new(ContentBlock::Text(TextContent::new(output))),
     ));
+    content.extend(
+        images
+            .iter()
+            .filter(|image| image.is_resolved())
+            .map(|image| {
+                ToolCallContent::Content(srud_protocol::acp::ToolCallContentBlock::new(
+                    ContentBlock::Image(ImageContent::new(image.data.clone(), image.mime.clone())),
+                ))
+            }),
+    );
     SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
         call_id,
         ToolCallUpdateFields::new()
@@ -588,10 +605,14 @@ pub fn replay_notification(
             // call id a `Message` would need to be attributed to one.
             Role::Tool => return None,
         },
-        ResponseItem::Image { mime, data } => SessionUpdate::UserMessageChunk(with_message_id(
-            ContentBlock::Image(ImageContent::new(data.clone(), mime.clone())),
-            message_id.clone(),
-        )),
+        ResponseItem::Image { mime, data, .. } if !data.is_empty() => {
+            SessionUpdate::UserMessageChunk(with_message_id(
+                ContentBlock::Image(ImageContent::new(data.clone(), mime.clone())),
+                message_id.clone(),
+            ))
+        }
+        // An image whose attachment could not be read has no pixels to show.
+        ResponseItem::Image { .. } => return None,
         ResponseItem::Reasoning { content } => {
             SessionUpdate::AgentThoughtChunk(chunk(content.clone(), message_id.clone()))
         }
@@ -608,9 +629,11 @@ pub fn replay_notification(
             call_id,
             output,
             is_error,
+            images,
         } => tool_result(
             call_id.clone(),
             output.clone(),
+            images,
             *is_error,
             diffs.take(call_id),
         ),
@@ -699,10 +722,10 @@ pub fn prompt_parts(blocks: &[ContentBlock]) -> Result<PromptParts, AcpError> {
                     .text
                     .push_str(&format!("[{}]({})", content.name, content.uri));
             }
-            ContentBlock::Image(content) => parts.images.push(srud_core::types::ImagePart {
-                mime: content.mime_type.clone(),
-                data: content.data.clone(),
-            }),
+            ContentBlock::Image(content) => parts.images.push(srud_core::types::ImagePart::inline(
+                content.mime_type.clone(),
+                content.data.clone(),
+            )),
             block => {
                 let kind = match block {
                     ContentBlock::Audio(_) => UnsupportedContent::Audio,
@@ -724,6 +747,7 @@ mod tests {
     use super::*;
     use serde_json::json;
     use srud_core::tools::ToolOutcome;
+    use srud_core::types::ImagePart;
 
     fn session_id() -> SessionId {
         SessionId::new("s-1")
@@ -1015,6 +1039,7 @@ mod tests {
             ResponseItem::Image {
                 mime: "image/png".into(),
                 data: "AAAA".into(),
+                file: None,
             },
         );
         let n = replay_notification(
@@ -1255,6 +1280,30 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_result_carries_images_after_its_text() {
+        let n = notify(Event::ToolCallEnd {
+            call_id: "c1".into(),
+            name: "read_image".into(),
+            result: ToolOutcome::success("loaded")
+                .with_images(vec![ImagePart::inline("image/png", "AAAA")]),
+        });
+        let SessionUpdate::ToolCallUpdate(update) = &n.params.as_ref().unwrap().update else {
+            panic!("expected ToolCallUpdate");
+        };
+        let content = update.fields.content.as_ref().expect("the result content");
+        let [ToolCallContent::Content(text), ToolCallContent::Content(image)] = content.as_slice()
+        else {
+            panic!("text first, then the image: {content:?}");
+        };
+        assert!(matches!(text.content, ContentBlock::Text(_)));
+        let ContentBlock::Image(image) = &image.content else {
+            panic!("expected an image block");
+        };
+        assert_eq!(image.mime_type, "image/png");
+        assert_eq!(image.data, "AAAA");
+    }
+
+    #[test]
     fn a_write_call_reports_no_diff() {
         // A `write` replaces a whole file and its arguments do not say whether
         // one was there; a missing `oldText` claims "new file", which an
@@ -1353,10 +1402,7 @@ mod tests {
         assert_eq!(parts.text, "hello");
         assert_eq!(
             parts.images,
-            vec![srud_core::types::ImagePart {
-                mime: "image/png".into(),
-                data: "d".into(),
-            }]
+            vec![srud_core::types::ImagePart::inline("image/png", "d")]
         );
 
         let blocks = vec![
