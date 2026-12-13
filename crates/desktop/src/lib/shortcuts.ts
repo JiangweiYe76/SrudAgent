@@ -8,7 +8,7 @@ import { t } from './i18n';
 // Keys a user rebinds are kept in `localStorage`; the defaults below are what a
 // fresh install starts from and what "Reset" returns a row to.
 
-export type ShortcutId = 'session.new' | 'settings.open';
+export type ShortcutId = 'session.new' | 'settings.open' | 'chat.find';
 
 export interface ShortcutAction {
   id: ShortcutId;
@@ -27,6 +27,11 @@ export const SHORTCUT_ACTIONS: ShortcutAction[] = [
     id: 'settings.open',
     labelKey: 'shortcuts.settings.open',
     defaultBinding: 'mod+,',
+  },
+  {
+    id: 'chat.find',
+    labelKey: 'shortcuts.chat.find',
+    defaultBinding: 'mod+f',
   },
 ];
 

@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { Settings } from 'lucide-react';
 import { Toaster } from 'sonner';
 import { Sidebar } from './components/Sidebar';
@@ -10,6 +17,10 @@ import { WorkspaceSelect } from './components/WorkspaceSelect';
 import { FullAccessModal } from './components/FullAccessModal';
 import { SettingsModal } from './components/SettingsModal';
 import { AppErrorBar } from './components/AppErrorBar';
+import {
+  TranscriptFindBar,
+  type TranscriptFindBarHandle,
+} from './components/TranscriptFindBar';
 import { Button } from './components/ui/button';
 import {
   useSessionStore,
@@ -30,10 +41,18 @@ import { actionForEvent, useShortcutStore } from './lib/shortcuts';
 import { suppressSelectAll, suppressWebviewContextMenu } from './lib/webview';
 import { preserveMarkdownWhenCopying } from './lib/markdownSource';
 import type { Provider } from './lib/acp';
-import type { Attachment, UsageState } from './lib/types';
+import type { Attachment, Turn, UsageState } from './lib/types';
 import { DEFAULT_SANDBOX_MODE } from './lib/types';
+import {
+  findTranscriptMatches,
+  searchCriteriaKey,
+} from './lib/transcriptSearch';
 import { t } from './lib/i18n';
 import './styles.css';
+
+// One empty transcript shared by the search-when-closed path, so the memo does
+// not see a new array on every render.
+const NO_TURNS: Turn[] = [];
 
 function App() {
   const activeId = useSessionStore((s) => s.activeId);
@@ -107,6 +126,112 @@ function App() {
     [],
   );
 
+  // In-conversation find. The bar is chrome; the transcript owns revealing, so
+  // this only holds what was asked for and which match is current.
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [findThought, setFindThought] = useState(false);
+  const [findTools, setFindTools] = useState(false);
+  // The cursor carries the criteria it belongs to. A changed query or scope
+  // therefore starts at the first match on the render that produced the new
+  // list, instead of pointing into it for a frame and jumping afterwards.
+  const [findCursor, setFindCursor] = useState<{
+    criteria: string;
+    index: number;
+  }>({ criteria: '', index: 0 });
+  const findBar = useRef<TranscriptFindBarHandle>(null);
+  const deferredFindQuery = useDeferredValue(findQuery);
+  const busy = active ? isBusy(active) : false;
+
+  // A turn still being written changes on every chunk. Searching it would move
+  // the counter and the order between keystrokes, so the last settled
+  // transcript is what the search reads until the turn closes.
+  const settledFind = useRef<{ sessionId: string | null; turns: Turn[] }>({
+    sessionId: null,
+    turns: NO_TURNS,
+  });
+  useEffect(() => {
+    if (!busy && active) {
+      settledFind.current = { sessionId: active.id, turns: active.turns };
+    }
+  }, [busy, active]);
+
+  const searchTurns =
+    busy && settledFind.current.sessionId === active?.id
+      ? settledFind.current.turns
+      : (active?.turns ?? NO_TURNS);
+  const findMatches = useMemo(
+    () =>
+      findOpen && deferredFindQuery.trim()
+        ? findTranscriptMatches(searchTurns, compaction, deferredFindQuery, {
+            includeThought: findThought,
+            includeTools: findTools,
+          })
+        : [],
+    [
+      findOpen,
+      searchTurns,
+      compaction,
+      deferredFindQuery,
+      findThought,
+      findTools,
+    ],
+  );
+  // A new query or a different scope is a different list; the old index would
+  // point at a match that is no longer there.
+  const findCriteria = searchCriteriaKey(
+    deferredFindQuery,
+    findThought,
+    findTools,
+  );
+  const findIndex = findCursor.criteria === findCriteria ? findCursor.index : 0;
+
+  const findCurrentIndex =
+    findMatches.length === 0 ? -1 : Math.min(findIndex, findMatches.length - 1);
+  const findCurrent =
+    findCurrentIndex >= 0 ? findMatches[findCurrentIndex] : null;
+
+  const stepFind = useCallback(
+    (delta: 1 | -1) => {
+      setFindCursor(() => {
+        const count = findMatches.length;
+        if (count === 0) return { criteria: findCriteria, index: 0 };
+        return {
+          criteria: findCriteria,
+          index: (findIndex + delta + count) % count,
+        };
+      });
+    },
+    [findCriteria, findIndex, findMatches.length],
+  );
+
+  const openFind = useCallback(() => {
+    // Opening pre-fills the selection: it is what the reader wants to look up.
+    // Opening again keeps whatever was typed.
+    const selected = window.getSelection()?.toString().trim();
+    if (selected) setFindQuery(selected);
+    setFindOpen(true);
+    findBar.current?.focus();
+  }, []);
+
+  const closeFind = useCallback(() => setFindOpen(false), []);
+
+  // The bar belongs to the conversation it was opened over.
+  useEffect(() => {
+    setFindOpen(false);
+  }, [activeId]);
+
+  // Escape closes the bar from anywhere while a dialog is not already using it.
+  useEffect(() => {
+    if (!findOpen || settingsOpen || fullAccessOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      setFindOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [findOpen, settingsOpen, fullAccessOpen]);
+
   useTheme();
   const theme = useThemeStore((s) => s.mode);
 
@@ -130,11 +255,12 @@ function App() {
       if (!id) return;
       event.preventDefault();
       if (id === 'session.new') addSession();
+      else if (id === 'chat.find') openFind();
       else setSettingsOpen(true);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [bindings, addSession]);
+  }, [bindings, addSession, openFind]);
 
   // The window is a webview, and its context menu and select-all are the
   // browser's rather than the app's. The menu is cancelled everywhere; text
@@ -334,16 +460,38 @@ function App() {
             onDismiss={onInitDismiss}
           />
         )}
-        <MessageList
-          ref={messageList}
-          cwd={active?.cwd}
-          turns={active?.turns ?? []}
-          compaction={compaction}
-          reopening={reopening}
-          bottomInset={composerHeight + 38}
-          onRegenerate={regenerateTurn}
-          onFollowingChange={setAtBottom}
-        />
+        {/* The bar floats over the transcript and anchors to its corner, not the
+            window's, so equal insets read as equal around it. */}
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          {findOpen && (
+            <TranscriptFindBar
+              ref={findBar}
+              query={findQuery}
+              includeThought={findThought}
+              includeTools={findTools}
+              matchCount={findMatches.length}
+              currentIndex={findCurrentIndex}
+              onQueryChange={setFindQuery}
+              onToggleThought={() => setFindThought((on) => !on)}
+              onToggleTools={() => setFindTools((on) => !on)}
+              onNavigate={stepFind}
+              onClose={closeFind}
+            />
+          )}
+          <MessageList
+            ref={messageList}
+            cwd={active?.cwd}
+            turns={active?.turns ?? []}
+            compaction={compaction}
+            reopening={reopening}
+            bottomInset={composerHeight + 38}
+            onRegenerate={regenerateTurn}
+            onFollowingChange={setAtBottom}
+            searchReveal={findOpen ? findCurrent : null}
+            searchMatches={findOpen ? findMatches : undefined}
+            searchQuery={findOpen ? deferredFindQuery : undefined}
+          />
+        </div>
         {/* Busy while a turn runs, and while a session is still being reopened:
             the conversation is arriving then, so a prompt would interleave with
             it. There is no turn to stop in that window, so the stop control does

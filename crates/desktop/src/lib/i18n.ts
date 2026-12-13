@@ -171,11 +171,19 @@ const en = {
     'Click a binding and press the keys to replace it. Escape cancels.',
   'shortcuts.session.new': 'New session',
   'shortcuts.settings.open': 'Open settings',
+  'shortcuts.chat.find': 'Find in conversation',
   'shortcuts.recording': 'Press keys…',
   'shortcuts.needModifier':
     'Hold Ctrl, Alt or Shift as well — a key on its own would fire while typing.',
   'shortcuts.taken': 'Already bound to “{name}”.',
   'shortcuts.reset': 'Reset',
+
+  'find.placeholder': 'Find in conversation',
+  'find.thought': 'Include thinking',
+  'find.tools': 'Include tool calls',
+  'find.previous': 'Previous match',
+  'find.next': 'Next match',
+  'find.close': 'Close',
   'settings.about.line': 'SrudAgent 0.1.0 — an AI agent runtime in Rust.',
 
   'models.unavailable': '{model} (unavailable)',
