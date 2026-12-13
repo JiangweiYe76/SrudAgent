@@ -6,6 +6,7 @@ import {
   ClipboardPaste,
   Copy,
   Loader2,
+  Plug,
   Scissors,
   Square,
   Terminal,
@@ -27,6 +28,13 @@ import type {
 } from '@/lib/types';
 import { Button } from '@/components/ui/button';
 import { ContextMenu } from '@/components/ContextMenu';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { ImagePreview } from '@/components/ImagePreview';
 import { JobsModal } from '@/components/JobsModal';
 import { SandboxModeSelect } from '@/components/SandboxModeSelect';
@@ -74,6 +82,8 @@ interface ChatInputProps {
   onSandboxModeSelect?: (mode: string) => void;
   // How far the session's MCP servers got, once the agent reports it.
   mcpStatus?: McpStatus;
+  // Opens the MCP panel, the one place a failed server can be fixed.
+  onOpenMcp?: () => void;
   // Background jobs the agent reported for this session.
   jobs?: BackgroundJob[];
   // Asks the agent to stop one of those jobs.
@@ -113,6 +123,7 @@ export const ChatInput = memo(function ChatInput({
   sandboxMode,
   onSandboxModeSelect,
   mcpStatus,
+  onOpenMcp,
   jobs,
   onStopJob,
   onHeightChange,
@@ -465,7 +476,7 @@ export const ChatInput = memo(function ChatInput({
             disabled={busy}
             onSelect={onSandboxModeSelect}
           />
-          <McpStatusIndicator status={mcpStatus} />
+          <McpStatusIndicator status={mcpStatus} onOpen={onOpenMcp} />
           <JobStatusIndicator jobs={jobs} onOpen={() => setJobsOpen(true)} />
         </div>
         <div className="flex items-center gap-1.5">
@@ -663,19 +674,25 @@ function readAttachment(file: File): Promise<Attachment> {
   });
 }
 
+const MAX_MCP_ROWS = 5;
+
 // How far the session's MCP servers got, beside the sandbox mode.
 //
 // Connecting is a passing state and shows as a spinner; a server that failed
 // stays visible, because its tools are silently absent from the turn otherwise.
-function McpStatusIndicator({ status }: { status?: McpStatus }) {
+//
+// A failure is the one state here that needs a decision, so it opens rather than
+// waiting for a hover: the servers that failed and what each said come first,
+// and the panel that can fix them is one row below.
+function McpStatusIndicator({
+  status,
+  onOpen,
+}: {
+  status?: McpStatus;
+  onOpen?: () => void;
+}) {
   if (!status || status.servers.length === 0) return null;
   const failed = status.servers.filter((server) => server.state === 'failed');
-  const detail = failed
-    .map(
-      (server) =>
-        `${server.name}: ${server.error ?? t('mcpStatus.unknownError')}`,
-    )
-    .join('\n');
 
   if (status.state === 'connecting') {
     return (
@@ -691,20 +708,84 @@ function McpStatusIndicator({ status }: { status?: McpStatus }) {
   if (failed.length === 0) return null;
 
   const partial = status.state === 'ready';
+  // Generic rather than a list of names: the label has one line, so an
+  // enumeration would be cut off and take the count with it.
+  const label = partial ? t('mcpStatus.partial') : t('mcpStatus.failed');
+
+  // Grouped by cause rather than listed per server: a failed install usually
+  // fails the same way everywhere, so the menu stays bounded by the number of
+  // causes instead of the number of servers.
+  const byCause = new Map<string, string[]>();
+  for (const server of failed) {
+    const cause = server.error ?? t('mcpStatus.unknownError');
+    byCause.set(cause, [...(byCause.get(cause) ?? []), server.name]);
+  }
+  const groups = [...byCause].sort((a, b) => b[1].length - a[1].length);
+  // Capped as well, so the bound also holds when every failure is distinct.
+  const rows = groups.slice(0, MAX_MCP_ROWS);
+  const overflow = groups.length - rows.length;
+
   return (
-    <span
-      className={
-        partial
-          ? 'flex items-center gap-1.5 px-1 text-[11px] text-muted-foreground'
-          : 'flex items-center gap-1.5 px-1 text-[11px] text-destructive'
-      }
-      title={detail}
-    >
-      <TriangleAlert className="h-3 w-3 shrink-0" />
-      <span className="truncate">
-        {partial ? t('mcpStatus.partial') : t('mcpStatus.failed')}
-      </span>
-    </span>
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          aria-label={label}
+          className={[
+            'flex max-w-[240px] cursor-pointer items-center gap-1.5 rounded-md px-1 py-0.5 text-[11px] transition-colors hover:bg-item-hover',
+            'data-[state=open]:bg-item-hover',
+            partial ? 'text-muted-foreground' : 'text-destructive',
+          ]
+            .filter(Boolean)
+            .join(' ')}
+        >
+          <TriangleAlert className="h-3 w-3 shrink-0" />
+          <span className="truncate">{label}</span>
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent side="top" align="start" className="max-w-[380px]">
+        {/* Scrolls here rather than on the content, so the row below stays
+            reachable. */}
+        <div className="flex max-h-[min(60vh,320px)] flex-col gap-2 overflow-y-auto px-2 py-1.5">
+          {rows.map(([error, names]) => (
+            <div key={error} className="flex flex-col gap-0.5">
+              <span className="flex items-baseline gap-1.5">
+                <span className="min-w-0 truncate text-[12px] font-medium">
+                  {names.length > 3
+                    ? t('mcpStatus.groupNames', { count: names.length })
+                    : names.join(', ')}
+                </span>
+                {names.length > 1 && names.length <= 3 && (
+                  <span className="shrink-0 text-[11px] text-muted-foreground">
+                    ×{names.length}
+                  </span>
+                )}
+              </span>
+              <span
+                className="line-clamp-2 text-[12px] break-words text-muted-foreground"
+                title={error}
+              >
+                {error}
+              </span>
+            </div>
+          ))}
+          {overflow > 0 && (
+            <span className="px-0.5 text-[11px] text-muted-foreground">
+              {t('mcpStatus.moreCauses', { count: overflow })}
+            </span>
+          )}
+        </div>
+        {onOpen && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={onOpen}>
+              <Plug className="h-3.5 w-3.5 text-muted-foreground" />
+              {t('mcpStatus.openSettings')}
+            </DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

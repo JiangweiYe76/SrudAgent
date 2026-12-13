@@ -380,18 +380,100 @@ describe('the MCP status indicator', () => {
     expect(container.textContent).toContain('MCP connecting');
   });
 
-  it('names a failed server in its tooltip', () => {
+  it('keeps the label generic and puts the servers in the menu', () => {
+    const onOpenMcp = vi.fn();
     render({
+      onOpenMcp,
       mcpStatus: {
         state: 'failed',
-        servers: [{ name: 'context7', state: 'failed', error: 'boom' }],
+        servers: [
+          { name: 'context7', state: 'failed', error: 'boom' },
+          { name: 'docs', state: 'failed', error: 'no answer in 30s' },
+        ],
       },
     });
 
-    expect(container.textContent).toContain('MCP servers failed');
-    expect(
-      container.querySelector('[title*="context7"]')?.getAttribute('title'),
-    ).toContain('boom');
+    const trigger = container.querySelector<HTMLElement>(
+      '[aria-label="MCP servers failed"]',
+    );
+    expect(trigger?.tagName).toBe('BUTTON');
+    expect(trigger?.textContent).not.toContain('context7');
+
+    // jsdom has no pointer pipeline, so the menu opens the way a keyboard
+    // does it.
+    act(() => {
+      trigger!.focus();
+      trigger!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    expect(document.body.textContent).toContain('context7');
+    expect(document.body.textContent).toContain('boom');
+    expect(document.body.textContent).toContain('docs');
+    expect(document.body.textContent).toContain('no answer in 30s');
+
+    const open = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent?.includes('Open MCP settings'));
+    expect(open).toBeDefined();
+    act(() => open!.click());
+    expect(onOpenMcp).toHaveBeenCalled();
+  });
+
+  it('collapses a thousand identical failures into one row', () => {
+    render({
+      mcpStatus: {
+        state: 'failed',
+        servers: Array.from({ length: 1000 }, (_, index) => ({
+          name: `s${index}`,
+          state: 'failed' as const,
+          error: 'HTTP 502',
+        })),
+      },
+    });
+
+    const trigger = container.querySelector<HTMLElement>(
+      '[aria-label="MCP servers failed"]',
+    );
+    act(() => {
+      trigger!.focus();
+      trigger!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+
+    const text = document.body.textContent ?? '';
+    expect(text).toContain('1000 servers');
+    // One row for one cause, however many servers share it.
+    expect(text.match(/HTTP 502/g)).toHaveLength(1);
+    expect(text).not.toContain('s999');
+  });
+
+  it('folds causes past the cap into a count', () => {
+    render({
+      mcpStatus: {
+        state: 'failed',
+        servers: Array.from({ length: 8 }, (_, index) => ({
+          name: `s${index}`,
+          state: 'failed' as const,
+          error: `cause ${index}`,
+        })),
+      },
+    });
+
+    const trigger = container.querySelector<HTMLElement>(
+      '[aria-label="MCP servers failed"]',
+    );
+    act(() => {
+      trigger!.focus();
+      trigger!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+
+    const text = document.body.textContent ?? '';
+    expect(text).toContain('+3 more kinds of error');
+    expect(text).not.toContain('cause 7');
   });
 
   it('stays out of the way once every server is ready', () => {
