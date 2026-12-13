@@ -191,6 +191,27 @@ export interface TurnError {
   message: string;
 }
 
+// What failed. The source is what decides how a failure is worded, where it
+// belongs on screen, and whether another attempt is worth offering, so a
+// failure may not be reported under a source other than its own.
+export type ErrorSource = 'startup' | 'session-load' | 'turn' | 'operation';
+
+// A failure in the one shape the surfaces draw. It carries no headline and no
+// styling: which words fit belongs to the source, not to the report.
+export interface ErrorReport {
+  source: ErrorSource;
+  // What could not be done, in the words of whoever refused. Never a class name
+  // and never a code prefix, because that is how an Error names itself, not how
+  // the cause reads.
+  message: string;
+  // The JSON-RPC code, when the agent answered with one.
+  code?: number;
+  // Whether the same attempt could end differently. Absent where repeating it
+  // is the user's own gesture — a failed rename is retried by renaming again —
+  // so that a surface never offers a button the cause has no use for.
+  retryable?: boolean;
+}
+
 // One user input and the full agent processing it triggers.
 export interface Turn {
   id: string;
@@ -282,6 +303,11 @@ export interface Session {
   // Whether the conversation is on screen. False for a session the agent listed
   // but this client has not loaded, so its turns are still to come.
   loaded: boolean;
+  // Why this conversation could not be opened, when it could not. Its turns are
+  // missing rather than absent, and drawing it as a new chat would say the
+  // opposite; the reason stays with the session so it lands where it happened
+  // instead of on the whole app.
+  loadError?: ErrorReport;
   // The agent's title, from the first message or a user rename. Absent until
   // the agent announces one.
   title: string | null;

@@ -41,7 +41,7 @@ import { actionForEvent, useShortcutStore } from './lib/shortcuts';
 import { suppressSelectAll, suppressWebviewContextMenu } from './lib/webview';
 import { preserveMarkdownWhenCopying } from './lib/markdownSource';
 import type { Provider } from './lib/acp';
-import type { Attachment, Turn, UsageState } from './lib/types';
+import type { Attachment, ErrorReport, Turn, UsageState } from './lib/types';
 import { DEFAULT_SANDBOX_MODE } from './lib/types';
 import {
   findTranscriptMatches,
@@ -74,8 +74,9 @@ function App() {
   const setSandboxMode = useSessionStore((s) => s.setSandboxMode);
   const setWorkspace = useSessionStore((s) => s.setWorkspace);
   const init = useSessionStore((s) => s.init);
-  const initError = useSessionStore((s) => s.initError);
-  const [hiddenInitError, setHiddenInitError] = useState<string | null>(null);
+  const startupError = useSessionStore((s) => s.startupError);
+  const [hiddenStartupError, setHiddenStartupError] =
+    useState<ErrorReport | null>(null);
   const setDraft = useSessionStore((s) => s.setDraft);
   const setAttachments = useSessionStore((s) => s.setAttachments);
   const draft = useSessionStore((s) => draftFor(s, activeId));
@@ -404,12 +405,12 @@ function App() {
     setFullAccessOpen(false);
   }, [setSandboxMode]);
   const onInitRetry = useCallback(() => {
-    setHiddenInitError(null);
+    setHiddenStartupError(null);
     void init();
   }, [init]);
   const onInitDismiss = useCallback(() => {
-    setHiddenInitError(initError);
-  }, [initError]);
+    setHiddenStartupError(startupError);
+  }, [startupError]);
 
   return (
     <div className="flex h-full">
@@ -458,9 +459,9 @@ function App() {
         </header>
         {/* Only app-level failures land here; a failed turn carries its own
             notice at the end of that turn. */}
-        {initError && hiddenInitError !== initError && (
+        {startupError && hiddenStartupError !== startupError && (
           <AppErrorBar
-            message={initError}
+            message={startupError.message}
             onRetry={onInitRetry}
             onDismiss={onInitDismiss}
           />

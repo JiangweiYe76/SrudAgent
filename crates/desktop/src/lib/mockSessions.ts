@@ -2,6 +2,7 @@
 // the error notice and the transcript limits can be seen without a backend;
 // only the mock dev commands load them.
 import type {
+  ErrorReport,
   McpStatus,
   ModelOptions,
   Session,
@@ -12,12 +13,17 @@ import type {
 } from './types';
 import { DEFAULT_SANDBOX_MODE } from './types';
 
-// What a failed session load reports. The mock states the failure instead of
-// provoking it: the app-level banner is what the preview is for, not the
-// plumbing that produces it.
-const SESSION_LOAD_ERROR =
-  'failed to read the session log at sessions/backend-mock.jsonl: expected ' +
-  'value at line 1 column 1';
+// What a start that never happened reports. The mock states the failure instead
+// of provoking it: the startup surface is what a preview is for, not the spawn
+// that fails.
+const STARTUP_FAILURE: ErrorReport = {
+  source: 'startup',
+  message:
+    'failed to start the agent: spawn srud-agent ENOENT: no such file or ' +
+    'directory; set SRUD_AGENT_BIN to its path or put it on PATH',
+  // A binary that is not there will not be there next time either.
+  retryable: false,
+};
 
 const NOW = Date.now();
 const MINUTE = 60_000;
@@ -159,8 +165,10 @@ function session(
 export function mockSessions(): {
   sessions: Session[];
   activeId: string;
-  // What a failed session load reports, so the app-level banner has a cause.
-  initError?: string;
+  // A start that never happened, which is what the startup surface reads. A real
+  // failed start leaves no sessions to show; the preview keeps its own, so the
+  // rest of the app can be looked at in the same run.
+  startupError?: ErrorReport;
 } {
   const base = NOW - 20 * MINUTE;
   // Shows the MCP indicator under the composer: both servers failed, so the
@@ -470,5 +478,9 @@ export function mockSessions(): {
     longContent,
     normal,
   ];
-  return { sessions, activeId: sessions[0].id, initError: SESSION_LOAD_ERROR };
+  return {
+    sessions,
+    activeId: sessions[0].id,
+    startupError: STARTUP_FAILURE,
+  };
 }

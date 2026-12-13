@@ -1,14 +1,18 @@
-// The mock exists so surfaces a healthy agent never produces can be seen. The
-// app-level error banner is one of them, and this field is its only cause.
+// The mock exists so surfaces a healthy agent never produces can be seen. A
+// start that never happened is one of them, and this field is what its surface
+// reads.
 import { describe, expect, it } from 'vitest';
 import { mockSessions } from './mockSessions';
 
 describe('mock sessions', () => {
-  it('carries the failure the app-level banner reports', () => {
-    const { sessions, activeId, initError } = mockSessions();
+  it('carries the failed start the startup surface reports', () => {
+    const { sessions, activeId, startupError } = mockSessions();
 
     expect(sessions.length).toBeGreaterThan(0);
     expect(activeId).toBe(sessions[0].id);
-    expect(initError).toContain('failed to read the session log');
+    expect(startupError?.source).toBe('startup');
+    expect(startupError?.message).toContain('spawn srud-agent ENOENT');
+    // Nothing can be done about a binary that is not there.
+    expect(startupError?.retryable).toBe(false);
   });
 });
