@@ -11,64 +11,49 @@ export interface ErrorAction {
   onSelect: () => void;
 }
 
-// `notice` sits in the flow of what it interrupted, one line tall. `card` takes
-// the place of what could not be shown at all, and is the only layout that
-// states the message itself, because there is nothing else on screen to read.
+// One failure, one row. In the flow of what it interrupted the row is a line
+// tall; where it takes the place of what could not be shown, `showMessage` adds
+// the message itself, because there is nothing else on screen to read.
 export function ErrorNotice({
   title,
   report,
   actions = [],
-  layout = 'notice',
+  showMessage = false,
 }: {
   title: string;
   report: ErrorReport;
   actions?: ErrorAction[];
-  layout?: 'notice' | 'card';
+  showMessage?: boolean;
 }) {
-  const controls = (
-    <span className="flex shrink-0 items-center gap-3">
-      {actions.map((action) => (
-        <button
-          key={action.label}
-          type="button"
-          onClick={action.onSelect}
-          className="cursor-pointer text-[12px] text-muted-foreground transition-colors hover:text-foreground hover:underline"
-        >
-          {action.label}
-        </button>
-      ))}
-      <Details report={report} />
-    </span>
-  );
-
-  if (layout === 'card') {
-    return (
-      <div
-        role="alert"
-        className="flex w-[min(520px,100%)] flex-col gap-3 rounded-lg border border-border bg-destructive/5 px-4 py-3.5"
-      >
-        <div className="flex items-start gap-2">
-          <TriangleAlert className="mt-px h-4 w-4 shrink-0 text-destructive" />
-          <span className="text-[13px] leading-normal text-foreground">
-            {title}
-          </span>
-        </div>
-        <p className="m-0 text-xs break-words whitespace-pre-wrap text-muted-foreground select-text">
-          {report.message}
-        </p>
-        <div className="flex justify-end">{controls}</div>
-      </div>
-    );
-  }
-
   return (
     <div
       role="alert"
-      className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-border px-3.5 py-2.5 text-[13px] leading-normal"
+      className="flex items-start gap-2 px-3.5 py-2.5 text-[13px] leading-normal"
     >
-      <TriangleAlert className="h-3.5 w-3.5 shrink-0 text-destructive" />
-      <span className="text-foreground">{title}</span>
-      <span className="ml-auto">{controls}</span>
+      <TriangleAlert className="mt-[3px] h-3.5 w-3.5 shrink-0 text-destructive" />
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="text-foreground">{title}</span>
+          <span className="ml-auto flex shrink-0 items-center gap-3">
+            {actions.map((action) => (
+              <button
+                key={action.label}
+                type="button"
+                onClick={action.onSelect}
+                className="cursor-pointer text-[12px] text-muted-foreground transition-colors hover:text-foreground hover:underline"
+              >
+                {action.label}
+              </button>
+            ))}
+            <Details report={report} />
+          </span>
+        </div>
+        {showMessage && (
+          <p className="m-0 mt-1.5 text-xs break-words whitespace-pre-wrap text-muted-foreground select-text">
+            {report.message}
+          </p>
+        )}
+      </div>
     </div>
   );
 }

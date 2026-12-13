@@ -55,9 +55,9 @@ describe('the failure notice', () => {
   it('states the message itself where it takes the pane', () => {
     const shown = render(
       <ErrorNotice
-        layout="card"
         title="The agent could not be found"
         report={MISSING}
+        showMessage
       />,
     );
 

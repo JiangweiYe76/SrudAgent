@@ -16,7 +16,7 @@ import { ThinkingSelect } from './components/ThinkingSelect';
 import { WorkspaceSelect } from './components/WorkspaceSelect';
 import { FullAccessModal } from './components/FullAccessModal';
 import { SettingsModal } from './components/SettingsModal';
-import { ErrorNotice } from './components/ErrorNotice';
+import { ErrorPanel, type ErrorRow } from './components/ErrorPanel';
 import {
   TranscriptFindBar,
   type TranscriptFindBarHandle,
@@ -41,7 +41,7 @@ import { actionForEvent, useShortcutStore } from './lib/shortcuts';
 import { suppressSelectAll, suppressWebviewContextMenu } from './lib/webview';
 import { preserveMarkdownWhenCopying } from './lib/markdownSource';
 import type { Provider } from './lib/acp';
-import type { Attachment, ErrorReport, Turn, UsageState } from './lib/types';
+import type { Attachment, Turn, UsageState } from './lib/types';
 import { DEFAULT_SANDBOX_MODE } from './lib/types';
 import {
   findTranscriptMatches,
@@ -77,8 +77,6 @@ function App() {
   const setWorkspace = useSessionStore((s) => s.setWorkspace);
   const init = useSessionStore((s) => s.init);
   const startupError = useSessionStore((s) => s.startupError);
-  const [hiddenStartupError, setHiddenStartupError] =
-    useState<ErrorReport | null>(null);
   const setDraft = useSessionStore((s) => s.setDraft);
   const setAttachments = useSessionStore((s) => s.setAttachments);
   const draft = useSessionStore((s) => draftFor(s, activeId));
@@ -407,17 +405,42 @@ function App() {
     setFullAccessOpen(false);
   }, [setSandboxMode]);
   const onInitRetry = useCallback(() => {
-    setHiddenStartupError(null);
     void init();
   }, [init]);
-  const onInitDismiss = useCallback(() => {
-    setHiddenStartupError(startupError);
-  }, [startupError]);
   // A conversation that failed to open is asked for again from where it failed,
   // which is the load rather than the start that already went through.
   const onRetryLoad = useCallback(() => {
     startLoad(activeId, false);
   }, [activeId]);
+
+  // One row per failure still standing. A start that failed and a conversation
+  // that would not open are both true at once, so both are stated at once: the
+  // pane is empty for both reasons, not for the last one to arrive.
+  const errorRows = useMemo(() => {
+    const rows: ErrorRow[] = [];
+    if (startupError) {
+      rows.push({
+        key: 'startup',
+        report: startupError,
+        title: startupTitle(startupError),
+        actions: startupError.retryable
+          ? [{ label: t('error.retry'), onSelect: onInitRetry }]
+          : [],
+      });
+    }
+    const loadError = active?.loadError;
+    if (loadError) {
+      rows.push({
+        key: `load:${active?.id}`,
+        report: loadError,
+        title: t('error.sessionLoad'),
+        actions: loadError.retryable
+          ? [{ label: t('error.retry'), onSelect: onRetryLoad }]
+          : [],
+      });
+    }
+    return rows;
+  }, [startupError, active?.id, active?.loadError, onInitRetry, onRetryLoad]);
 
   return (
     <div className="flex h-full">
@@ -464,10 +487,9 @@ function App() {
             </Button>
           </div>
         </header>
-        {/* The transcript's place, holding whichever failure left it empty: a
-            start that never happened has nothing to put under a bar, and a
-            conversation that would not open must not read as one that never
-            started. */}
+        {/* The transcript's place, when a failure left it empty: cards rather
+            than a bar, because there is nothing under a bar to read, and every
+            failure at once, because closing one is not what causes the next. */}
         {/* The bar floats over the transcript and anchors to its corner, not the
             window's, so equal insets read as equal around it. */}
         <div className="relative flex min-h-0 flex-1 flex-col">
@@ -486,33 +508,8 @@ function App() {
               onClose={closeFind}
             />
           )}
-          {startupError && hiddenStartupError !== startupError ? (
-            <div className="flex min-h-0 flex-1 items-center justify-center p-6">
-              <ErrorNotice
-                layout="card"
-                report={startupError}
-                title={startupTitle(startupError)}
-                actions={[
-                  ...(startupError.retryable
-                    ? [{ label: t('error.retry'), onSelect: onInitRetry }]
-                    : []),
-                  { label: t('common.close'), onSelect: onInitDismiss },
-                ]}
-              />
-            </div>
-          ) : active?.loadError ? (
-            <div className="flex min-h-0 flex-1 items-center justify-center p-6">
-              <ErrorNotice
-                layout="card"
-                report={active.loadError}
-                title={t('error.sessionLoad')}
-                actions={
-                  active.loadError.retryable
-                    ? [{ label: t('error.retry'), onSelect: onRetryLoad }]
-                    : []
-                }
-              />
-            </div>
+          {errorRows.length > 0 ? (
+            <ErrorPanel rows={errorRows} />
           ) : (
             <MessageList
               ref={messageList}
