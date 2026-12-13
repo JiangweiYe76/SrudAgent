@@ -12,6 +12,13 @@ import type {
 } from './types';
 import { DEFAULT_SANDBOX_MODE } from './types';
 
+// What a failed session load reports. The mock states the failure instead of
+// provoking it: the app-level banner is what the preview is for, not the
+// plumbing that produces it.
+const SESSION_LOAD_ERROR =
+  'failed to read the session log at sessions/backend-mock.jsonl: expected ' +
+  'value at line 1 column 1';
+
 const NOW = Date.now();
 const MINUTE = 60_000;
 
@@ -149,7 +156,12 @@ function session(
   };
 }
 
-export function mockSessions(): { sessions: Session[]; activeId: string } {
+export function mockSessions(): {
+  sessions: Session[];
+  activeId: string;
+  // What a failed session load reports, so the app-level banner has a cause.
+  initError?: string;
+} {
   const base = NOW - 20 * MINUTE;
   // Shows the MCP indicator under the composer: both servers failed, so the
   // session stays usable without their tools.
@@ -458,5 +470,5 @@ export function mockSessions(): { sessions: Session[]; activeId: string } {
     longContent,
     normal,
   ];
-  return { sessions, activeId: sessions[0].id };
+  return { sessions, activeId: sessions[0].id, initError: SESSION_LOAD_ERROR };
 }

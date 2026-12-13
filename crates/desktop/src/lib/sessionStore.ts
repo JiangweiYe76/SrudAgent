@@ -185,8 +185,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         import.meta.env.MODE !== 'test'
       ) {
         const { mockSessions } = await import('./mockSessions');
-        const { sessions, activeId } = mockSessions();
-        set({ sessions, activeId, initError: null });
+        const { sessions, activeId, initError } = mockSessions();
+        // The preview states a failed load in its data, so the app-level banner
+        // can be seen without one being provoked.
+        set({ sessions, activeId, initError: initError ?? null });
         return;
       }
 
