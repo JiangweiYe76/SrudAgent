@@ -26,6 +26,12 @@ import type {
   ToolCall,
   Turn,
 } from '@/lib/types';
+import type { TranscriptMatch } from '@/lib/transcriptSearch';
+import {
+  clearFindHighlights,
+  findRangesInElement,
+  paintFindHighlights,
+} from '@/lib/transcriptFindDom';
 import { t } from '@/lib/i18n';
 import { imageSrc } from '@/lib/images';
 import { Markdown, MarkdownImageBase } from '@/components/Markdown';
@@ -72,7 +78,17 @@ interface MessageListProps {
   // scroll the transcript, so it offers the way back through here rather than
   // by reaching into its DOM.
   ref?: Ref<MessageListHandle>;
+  // The match the reader asked for, the full list it came from and the query
+  // behind it. The list owns revealing because it owns everything that has to
+  // happen first: expanding the card, scrolling, waiting for layout, painting.
+  searchReveal?: TranscriptMatch | null;
+  searchMatches?: TranscriptMatch[];
+  searchQuery?: string;
 }
+
+// The same empty list every time, so closing the search does not look like a
+// new prop value to the memo.
+const NO_MATCHES: TranscriptMatch[] = [];
 
 /** What a host can ask the transcript to do. */
 export interface MessageListHandle {
@@ -211,16 +227,26 @@ function latestThoughtPreview(thought: string): string {
 function ThoughtBlock({
   thought,
   live,
+  revealed,
+  partId,
   onUserToggle,
 }: {
   thought: string;
   live: boolean;
+  // Whether a search is visiting this block: a match inside folded reasoning
+  // has to be visible before it can be pointed at.
+  revealed: boolean;
+  partId: string;
   // Opening a card is a reading gesture rather than new content, so the caller
   // uses this to stop the transcript from following the growth it causes.
   onUserToggle: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const preview = live && !open ? latestThoughtPreview(thought) : '';
+
+  useEffect(() => {
+    if (revealed) setOpen(true);
+  }, [revealed]);
 
   return (
     <Collapsible
@@ -230,7 +256,10 @@ function ThoughtBlock({
         onUserToggle();
       }}
     >
-      <div className="rounded-lg border border-border bg-muted text-[12.5px]">
+      <div
+        data-search-part={partId}
+        className="rounded-lg border border-border bg-muted text-[12.5px]"
+      >
         <CollapsibleTrigger className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left">
           <Brain className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
           <span className="shrink-0 text-muted-foreground">
@@ -386,10 +415,12 @@ function ContextBlockCard({
 function CompactionCard({
   summary,
   streaming,
+  revealed,
   onUserToggle,
 }: {
   summary: string;
   streaming: boolean;
+  revealed: boolean;
   onUserToggle: () => void;
 }) {
   const [open, setOpen] = useState(streaming);
@@ -397,8 +428,8 @@ function CompactionCard({
   // A summary that starts after the card is mounted has to be visible while it
   // arrives; the reader asked for it and is waiting on the text.
   useEffect(() => {
-    if (streaming) setOpen(true);
-  }, [streaming]);
+    if (streaming || revealed) setOpen(true);
+  }, [streaming, revealed]);
 
   return (
     <Collapsible
@@ -408,7 +439,10 @@ function CompactionCard({
         onUserToggle();
       }}
     >
-      <div className="rounded-lg border border-border bg-muted text-[12.5px]">
+      <div
+        data-search-part="compaction"
+        className="rounded-lg border border-border bg-muted text-[12.5px]"
+      >
         <CollapsibleTrigger className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left">
           {streaming ? (
             <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground" />
@@ -442,6 +476,9 @@ interface TurnViewProps {
   // Opening a block is a reading gesture, so following stops while it grows.
   onUserToggle: () => void;
   onPreview: (image: Attachment) => void;
+  // The part a search is visiting, so a card holding it opens before the list
+  // tries to scroll to it.
+  revealPartId: string | null;
 }
 
 /**
@@ -453,11 +490,15 @@ interface TurnViewProps {
  * when they arrive; a reader can fold it again.
  */
 const ToolCallCard = memo(function ToolCallCard({
+  turnId,
   call,
+  revealed,
   onUserToggle,
   onPreview,
 }: {
+  turnId: string;
   call: ToolCall;
+  revealed: boolean;
   onUserToggle: () => void;
   onPreview: (image: Attachment) => void;
 }) {
@@ -465,8 +506,8 @@ const ToolCallCard = memo(function ToolCallCard({
   const [open, setOpen] = useState(media > 0);
 
   useEffect(() => {
-    if (media > 0) setOpen(true);
-  }, [media]);
+    if (media > 0 || revealed) setOpen(true);
+  }, [media, revealed]);
 
   return (
     <Collapsible
@@ -476,7 +517,10 @@ const ToolCallCard = memo(function ToolCallCard({
         onUserToggle();
       }}
     >
-      <div className="rounded-lg border border-border bg-muted text-[12.5px]">
+      <div
+        data-search-part={`${turnId}:tool:${call.id}`}
+        className="rounded-lg border border-border bg-muted text-[12.5px]"
+      >
         <CollapsibleTrigger className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left">
           <Wrench className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
           <span className="font-mono shrink-0 text-foreground">
@@ -551,6 +595,7 @@ const TurnView = memo(function TurnView({
   onRegenerate,
   onUserToggle,
   onPreview,
+  revealPartId,
 }: TurnViewProps) {
   const lastText = turn.steps[turn.steps.length - 1]?.assistantText ?? '';
   // Whether there is anything to copy or time-stamp. A turn can carry
@@ -564,7 +609,10 @@ const TurnView = memo(function TurnView({
   // Off-screen turns skip layout and paint; the remembered size stops
   // the scrollbar from jumping while they are placeholders.
   return (
-    <div className="flex flex-col gap-3 [content-visibility:auto] [contain-intrinsic-size:auto_600px]">
+    <div
+      data-turn-id={turn.id}
+      className="flex flex-col gap-3 [content-visibility:auto] [contain-intrinsic-size:auto_600px]"
+    >
       {(turn.contextBlocks ?? []).map((block, index) => (
         <ContextBlockCard
           key={index}
@@ -611,7 +659,10 @@ const TurnView = memo(function TurnView({
           {turn.userInput && (
             <>
               <MessageContextMenu text={turn.userInput}>
-                <div className="max-w-[80%] rounded-xl bg-user-bubble px-3.5 py-2.5 text-sm leading-normal break-words whitespace-pre-wrap">
+                <div
+                  data-search-part={`${turn.id}:user`}
+                  className="max-w-[80%] rounded-xl bg-user-bubble px-3.5 py-2.5 text-sm leading-normal break-words whitespace-pre-wrap"
+                >
                   {turn.userInput}
                 </div>
               </MessageContextMenu>
@@ -633,7 +684,10 @@ const TurnView = memo(function TurnView({
             className="group flex w-full flex-col items-end gap-1"
           >
             <MessageContextMenu text={text}>
-              <div className="max-w-[80%] rounded-xl bg-user-bubble px-3.5 py-2.5 text-sm leading-normal break-words whitespace-pre-wrap">
+              <div
+                data-search-part={`${turn.id}:steered:${index}`}
+                className="max-w-[80%] rounded-xl bg-user-bubble px-3.5 py-2.5 text-sm leading-normal break-words whitespace-pre-wrap"
+              >
                 {text}
               </div>
             </MessageContextMenu>
@@ -651,12 +705,14 @@ const TurnView = memo(function TurnView({
             <ThoughtBlock
               thought={step.thought}
               live={isThinking(turn, step)}
+              revealed={revealPartId === `${turn.id}:thought:${step.id}`}
+              partId={`${turn.id}:thought:${step.id}`}
               onUserToggle={onUserToggle}
             />
           )}
           {step.assistantText && (
             <MessageContextMenu text={step.assistantText}>
-              <div>
+              <div data-search-part={`${turn.id}:assistant:${step.id}`}>
                 <Markdown streaming={turn.endReason === undefined}>
                   {step.assistantText}
                 </Markdown>
@@ -666,7 +722,9 @@ const TurnView = memo(function TurnView({
           {step.toolCalls.map((tc) => (
             <ToolCallCard
               key={tc.id}
+              turnId={turn.id}
               call={tc}
+              revealed={revealPartId === `${turn.id}:tool:${tc.id}`}
               onUserToggle={onUserToggle}
               onPreview={onPreview}
             />
@@ -736,6 +794,9 @@ export const MessageList = memo(function MessageList({
   bottomInset = 140,
   onRegenerate,
   onFollowingChange,
+  searchReveal = null,
+  searchMatches = NO_MATCHES,
+  searchQuery,
   ref,
 }: MessageListProps) {
   const listRef = useRef<HTMLDivElement>(null);
@@ -844,6 +905,91 @@ export const MessageList = memo(function MessageList({
     return () => observer.disconnect();
   }, [follow, hasContent]);
 
+  // Pointing at a match: the card holding it opens through its own `revealed`
+  // prop, and this runs one frame later to measure and mark what is now there.
+  // Matches are counted from the turns, so folded parts still count; the DOM is
+  // only asked where the query lands on screen.
+  useEffect(() => {
+    const query = searchQuery?.trim() ?? '';
+    if (!searchReveal || !query) {
+      clearFindHighlights();
+      return;
+    }
+
+    const list = listRef.current;
+    const content = contentRef.current;
+    if (!list || !content) return;
+
+    reportFollowing(false);
+
+    const partElement = (partId: string): HTMLElement | null => {
+      for (const element of content.querySelectorAll<HTMLElement>(
+        '[data-search-part]',
+      )) {
+        if (element.dataset.searchPart === partId) return element;
+      }
+      return null;
+    };
+
+    const paint = () => {
+      const counts = new Map<string, number>();
+      for (const match of searchMatches) {
+        counts.set(match.partId, (counts.get(match.partId) ?? 0) + 1);
+      }
+
+      const ranges: Range[] = [];
+      let current: Range | null = null;
+      for (const [partId, count] of counts) {
+        const part = partElement(partId);
+        if (!part) continue;
+        const partRanges = findRangesInElement(part, query).slice(0, count);
+        ranges.push(...partRanges);
+        if (partId === searchReveal.partId) {
+          current = partRanges[searchReveal.occurrence] ?? null;
+        }
+      }
+
+      // Measure the match itself rather than the card around it: a card can hold
+      // a whole answer, and aligning its top would show text the reader did not
+      // search for. Movement is the minimum that brings the match into view, so
+      // a keystroke that lands on the same word does not nudge the transcript.
+      const anchor = current ?? partElement(searchReveal.partId);
+      // jsdom's Range has no box; the check keeps the browser-only measurement
+      // from throwing in tests.
+      const rect =
+        anchor && typeof anchor.getBoundingClientRect === 'function'
+          ? anchor.getBoundingClientRect()
+          : null;
+      if (rect && rect.height > 0) {
+        const listRect = list.getBoundingClientRect();
+        const margin = 48;
+        const topLimit = listRect.top + margin;
+        const bottomLimit = listRect.bottom - margin;
+        let delta = 0;
+        if (rect.top < topLimit) delta = rect.top - topLimit;
+        else if (rect.bottom > bottomLimit) delta = rect.bottom - bottomLimit;
+        if (delta !== 0) {
+          list.scrollTop = Math.max(0, list.scrollTop + delta);
+        }
+      }
+
+      paintFindHighlights(ranges, current);
+    };
+
+    let frame = requestAnimationFrame(() => {
+      paint();
+      // A card that opened between the frames changes the geometry the first
+      // pass measured; the second pass still only moves when the match is out
+      // of view.
+      frame = requestAnimationFrame(paint);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [searchReveal, searchMatches, searchQuery, reportFollowing]);
+
+  // Highlights outlive this component's props, so leaving the transcript clears
+  // them rather than letting a mark follow the reader to the next session.
+  useEffect(() => () => clearFindHighlights(), []);
+
   // An empty pane is two things at once: a conversation nobody has had yet, and
   // one still on its way in. Saying "start a new chat" to a session mid-replay
   // would claim it is empty, which is the opposite of what is happening.
@@ -880,6 +1026,7 @@ export const MessageList = memo(function MessageList({
                 <CompactionCard
                   summary={compaction.summary}
                   streaming={compaction.streaming}
+                  revealed={searchReveal?.partId === 'compaction'}
                   onUserToggle={onUserToggle}
                 />
               )}
@@ -893,6 +1040,7 @@ export const MessageList = memo(function MessageList({
                 onRegenerate={onRegenerate}
                 onUserToggle={onUserToggle}
                 onPreview={setPreview}
+                revealPartId={searchReveal?.partId ?? null}
               />
             </Fragment>
           ))}
@@ -900,6 +1048,7 @@ export const MessageList = memo(function MessageList({
             <CompactionCard
               summary={compaction.summary}
               streaming={compaction.streaming}
+              revealed={searchReveal?.partId === 'compaction'}
               onUserToggle={onUserToggle}
             />
           )}

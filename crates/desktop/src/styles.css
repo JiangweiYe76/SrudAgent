@@ -586,6 +586,17 @@
    which spaced display formulas further apart than the transcript's blocks.
    The size is left as KaTeX sets it, at 1.21em of the body text: smaller read
    as cramped beside the prose. */
+/* In-conversation search marks. They sit outside `@layer components` for the
+   same reason as the KaTeX override below: unlayered third-party stylesheets
+   otherwise outrank them. The registry names come from `transcriptFindDom`. */
+::highlight(transcript-find) {
+  background-color: color-mix(in oklab, var(--accent) 28%, transparent);
+}
+
+::highlight(transcript-find-current) {
+  background-color: color-mix(in oklab, var(--accent) 55%, transparent);
+}
+
 .message-markdown .katex-display {
   margin: 0.6em 0;
   /* A formula wider than the column scrolls sideways. The vertical padding is
