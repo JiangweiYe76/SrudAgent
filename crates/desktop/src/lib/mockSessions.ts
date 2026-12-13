@@ -171,6 +171,22 @@ export function mockSessions(): {
   startupError?: ErrorReport;
 } {
   const base = NOW - 20 * MINUTE;
+  // A conversation the agent lists but will not hand over: the row is there, the
+  // history never arrives. Its reason is what the session's own surface reads,
+  // and dismissing the start failure is what brings it into view.
+  const unreadable: Session = {
+    ...session('Unreadable log', [], 2),
+    backendId: 'backend-mock-unreadable',
+    loadError: {
+      source: 'session-load',
+      message:
+        'failed to read the session log at sessions/backend-mock-unreadable.jsonl: ' +
+        'expected value at line 1 column 1',
+      // A log that failed to parse will fail to parse again.
+      retryable: false,
+    },
+  };
+
   // Shows the MCP indicator under the composer: both servers failed, so the
   // session stays usable without their tools.
   const mcpFailure = session(
@@ -472,6 +488,7 @@ export function mockSessions(): {
   );
 
   const sessions = [
+    unreadable,
     mcpFailure,
     providerErrors,
     replayStates,

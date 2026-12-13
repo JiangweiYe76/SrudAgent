@@ -16,7 +16,7 @@ import { ThinkingSelect } from './components/ThinkingSelect';
 import { WorkspaceSelect } from './components/WorkspaceSelect';
 import { FullAccessModal } from './components/FullAccessModal';
 import { SettingsModal } from './components/SettingsModal';
-import { AppErrorBar } from './components/AppErrorBar';
+import { ErrorNotice } from './components/ErrorNotice';
 import {
   TranscriptFindBar,
   type TranscriptFindBarHandle,
@@ -47,6 +47,8 @@ import {
   findTranscriptMatches,
   searchCriteriaKey,
 } from './lib/transcriptSearch';
+import { startupTitle } from './lib/errors';
+import { startLoad } from './lib/session/lifecycle';
 import { t } from './lib/i18n';
 import './styles.css';
 
@@ -411,6 +413,11 @@ function App() {
   const onInitDismiss = useCallback(() => {
     setHiddenStartupError(startupError);
   }, [startupError]);
+  // A conversation that failed to open is asked for again from where it failed,
+  // which is the load rather than the start that already went through.
+  const onRetryLoad = useCallback(() => {
+    startLoad(activeId, false);
+  }, [activeId]);
 
   return (
     <div className="flex h-full">
@@ -457,15 +464,10 @@ function App() {
             </Button>
           </div>
         </header>
-        {/* Only app-level failures land here; a failed turn carries its own
-            notice at the end of that turn. */}
-        {startupError && hiddenStartupError !== startupError && (
-          <AppErrorBar
-            message={startupError.message}
-            onRetry={onInitRetry}
-            onDismiss={onInitDismiss}
-          />
-        )}
+        {/* The transcript's place, holding whichever failure left it empty: a
+            start that never happened has nothing to put under a bar, and a
+            conversation that would not open must not read as one that never
+            started. */}
         {/* The bar floats over the transcript and anchors to its corner, not the
             window's, so equal insets read as equal around it. */}
         <div className="relative flex min-h-0 flex-1 flex-col">
@@ -484,19 +486,48 @@ function App() {
               onClose={closeFind}
             />
           )}
-          <MessageList
-            ref={messageList}
-            cwd={active?.cwd}
-            turns={active?.turns ?? []}
-            compaction={compaction}
-            reopening={reopening}
-            bottomInset={composerHeight + 38}
-            onRegenerate={regenerateTurn}
-            onFollowingChange={setAtBottom}
-            searchReveal={findOpen ? findCurrent : null}
-            searchMatches={findOpen ? findMatches : undefined}
-            searchQuery={findOpen ? deferredFindQuery : undefined}
-          />
+          {startupError && hiddenStartupError !== startupError ? (
+            <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+              <ErrorNotice
+                layout="card"
+                report={startupError}
+                title={startupTitle(startupError)}
+                actions={[
+                  ...(startupError.retryable
+                    ? [{ label: t('error.retry'), onSelect: onInitRetry }]
+                    : []),
+                  { label: t('common.close'), onSelect: onInitDismiss },
+                ]}
+              />
+            </div>
+          ) : active?.loadError ? (
+            <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+              <ErrorNotice
+                layout="card"
+                report={active.loadError}
+                title={t('error.sessionLoad')}
+                actions={
+                  active.loadError.retryable
+                    ? [{ label: t('error.retry'), onSelect: onRetryLoad }]
+                    : []
+                }
+              />
+            </div>
+          ) : (
+            <MessageList
+              ref={messageList}
+              cwd={active?.cwd}
+              turns={active?.turns ?? []}
+              compaction={compaction}
+              reopening={reopening}
+              bottomInset={composerHeight + 38}
+              onRegenerate={regenerateTurn}
+              onFollowingChange={setAtBottom}
+              searchReveal={findOpen ? findCurrent : null}
+              searchMatches={findOpen ? findMatches : undefined}
+              searchQuery={findOpen ? deferredFindQuery : undefined}
+            />
+          )}
         </div>
         {/* Busy while a turn runs, and while a session is still being reopened:
             the conversation is arriving then, so a prompt would interleave with

@@ -2,6 +2,7 @@
 // reports a failure comes through here, so a message reaching a screen has
 // already lost the class name and the code prefix its Error carries.
 import { RpcFailure } from './acp';
+import { t } from './i18n';
 import type { ErrorReport, ErrorSource } from './types';
 
 // Failures another attempt cannot change: the spawn looked where the binary
@@ -55,4 +56,19 @@ export function toErrorReport(err: unknown, source: ErrorSource): ErrorReport {
   if (failure) report.code = failure.code;
   if (retryable !== undefined) report.retryable = retryable;
   return report;
+}
+
+// What the startup surface calls the failure. A start fails before there is an
+// HTTP status or a JSON-RPC code to read a cause out of, so the words available
+// are about the machine: a program that is not where the spawn looked, one the
+// system refuses to run, or a start that failed for its own reason.
+export function startupTitle(report: ErrorReport): string {
+  const message = report.message.toLowerCase();
+  if (/enoent|not found|no such file/.test(message)) {
+    return t('error.startupMissing');
+  }
+  if (/eacces|eperm|permission|denied/.test(message)) {
+    return t('error.startupPermission');
+  }
+  return t('error.startupFailed');
 }
