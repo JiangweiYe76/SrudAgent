@@ -104,6 +104,9 @@ function App() {
   const bindings = useShortcutStore((s) => s.bindings);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [fullAccessOpen, setFullAccessOpen] = useState(false);
+  // The MCP panel belongs to the shell rather than the sidebar: the composer
+  // asks for it too, when a server it reports has failed.
+  const [mcpOpen, setMcpOpen] = useState(false);
   // The composer floats over the conversation, so the list keeps room under its
   // last message for it. Measured rather than fixed: queued messages make the
   // composer taller than any static padding accounts for. The inset adds 38 on
@@ -394,6 +397,8 @@ function App() {
   );
   const onSettingsClose = useCallback(() => setSettingsOpen(false), []);
   const onFullAccessClose = useCallback(() => setFullAccessOpen(false), []);
+  const onMcpOpenChange = useCallback((open: boolean) => setMcpOpen(open), []);
+  const onOpenMcp = useCallback(() => setMcpOpen(true), []);
   const onFullAccessConfirm = useCallback(() => {
     setSandboxMode('full-access');
     setFullAccessOpen(false);
@@ -408,7 +413,7 @@ function App() {
 
   return (
     <div className="flex h-full">
-      <ConnectedSidebar />
+      <ConnectedSidebar mcpOpen={mcpOpen} onMcpOpenChange={onMcpOpenChange} />
       <main className="relative flex min-w-0 flex-1 flex-col">
         <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-border px-5 text-sm font-medium">
           <span className="truncate">
@@ -514,6 +519,7 @@ function App() {
           sandboxMode={sandboxMode}
           onSandboxModeSelect={chooseSandboxMode}
           mcpStatus={active?.mcpStatus}
+          onOpenMcp={onOpenMcp}
           jobs={active?.jobs}
           onStopJob={stopJob}
           onHeightChange={onComposerHeight}
@@ -550,7 +556,13 @@ function contextWindowOf(
 // The list is the only component subscribed to the whole session list. Keeping
 // that subscription here leaves the conversation, the composer and the dialogs
 // out of writes to sessions that are not on screen.
-function ConnectedSidebar() {
+function ConnectedSidebar({
+  mcpOpen,
+  onMcpOpenChange,
+}: {
+  mcpOpen: boolean;
+  onMcpOpenChange: (open: boolean) => void;
+}) {
   const sessions = useSessionStore((s) => s.sessions);
   const activeId = useSessionStore((s) => s.activeId);
   const deletingIds = useSessionStore((s) => s.deletingIds);
@@ -574,6 +586,8 @@ function ConnectedSidebar() {
       onRename={renameSession}
       onFork={forkSession}
       onDelete={deleteSession}
+      mcpOpen={mcpOpen}
+      onMcpOpenChange={onMcpOpenChange}
     />
   );
 }

@@ -7,7 +7,7 @@
 // status slot.
 import { describe, it, expect, beforeAll, afterEach } from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
-import { act } from 'react';
+import { act, useState } from 'react';
 import { Sidebar } from './Sidebar';
 import type { Session } from '@/lib/types';
 
@@ -44,20 +44,28 @@ function render(
   onNewInWorkspace: (cwd: string) => void = () => {},
 ): void {
   act(() => {
-    root.render(
-      <Sidebar
-        sessions={sessions}
-        activeId={sessions[0]?.id ?? ''}
-        deletingIds={deletingIds}
-        unreadIds={unreadIds}
-        onSelect={() => {}}
-        onNew={() => {}}
-        onNewInWorkspace={onNewInWorkspace}
-        onRename={() => {}}
-        onFork={onFork}
-        onDelete={() => {}}
-      />,
-    );
+    // The panel is opened from the composer as well, so the shell owns whether
+    // it is open; this stands in for that owner.
+    const Controlled = () => {
+      const [mcpOpen, setMcpOpen] = useState(false);
+      return (
+        <Sidebar
+          sessions={sessions}
+          activeId={sessions[0]?.id ?? ''}
+          deletingIds={deletingIds}
+          unreadIds={unreadIds}
+          onSelect={() => {}}
+          onNew={() => {}}
+          onNewInWorkspace={onNewInWorkspace}
+          onRename={() => {}}
+          onFork={onFork}
+          onDelete={() => {}}
+          mcpOpen={mcpOpen}
+          onMcpOpenChange={setMcpOpen}
+        />
+      );
+    };
+    root.render(<Controlled />);
   });
 }
 

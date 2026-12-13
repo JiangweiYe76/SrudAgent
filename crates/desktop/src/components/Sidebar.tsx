@@ -52,6 +52,8 @@ interface SidebarProps {
   onRename: (id: string, title: string) => void;
   onFork: (id: string) => void;
   onDelete: (id: string) => void;
+  mcpOpen: boolean;
+  onMcpOpenChange: (open: boolean) => void;
 }
 
 // Absolute time for the details a hover reveals: a relative label says how long
@@ -291,13 +293,14 @@ export const Sidebar = memo(function Sidebar({
   onRename,
   onFork,
   onDelete,
+  mcpOpen,
+  onMcpOpenChange,
 }: SidebarProps) {
   // Which dialog is open, if any. Renaming and deleting are dialogs rather than
   // inline fields so the row layout never shifts.
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [skillsOpen, setSkillsOpen] = useState(false);
-  const [mcpOpen, setMcpOpen] = useState(false);
 
   // Read from `sessions` on every render, so a session closed while a dialog is
   // open resolves to undefined instead of acting on one that is gone.
@@ -353,7 +356,7 @@ export const Sidebar = memo(function Sidebar({
         <RailButton
           Icon={Plug}
           label={t('mcp.open')}
-          onClick={() => setMcpOpen(true)}
+          onClick={() => onMcpOpenChange(true)}
         />
       </div>
       <TooltipProvider delayDuration={400}>
@@ -450,7 +453,7 @@ export const Sidebar = memo(function Sidebar({
           setDeletingId(null);
         }}
       />
-      <McpModal open={mcpOpen} onClose={() => setMcpOpen(false)} />
+      <McpModal open={mcpOpen} onClose={() => onMcpOpenChange(false)} />
       <SkillsModal
         open={skillsOpen}
         cwd={skillsCwd}
