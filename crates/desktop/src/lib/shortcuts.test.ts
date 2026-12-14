@@ -16,10 +16,31 @@ import {
 
 const press = (init: KeyboardEventInit) => new KeyboardEvent('keydown', init);
 
+// The bindings live in a settings file the host owns, so a change has to reach
+// the bridge with the whole document.
+const mocks = vi.hoisted(() => ({
+  invoke: vi.fn(
+    async (_cmd: string, _args?: unknown): Promise<unknown> => null,
+  ),
+}));
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }));
+
 beforeEach(() => {
-  localStorage.clear();
+  mocks.invoke.mockClear();
   vi.resetModules();
 });
+
+/** The bindings the last save carried, or undefined when nothing was saved. */
+function savedBindings(): Record<string, string> | undefined {
+  const saves = mocks.invoke.mock.calls.filter(
+    ([cmd]) => cmd === 'settings_save',
+  );
+  const args = saves[saves.length - 1]?.[1] as
+    | { document?: { shortcuts?: Record<string, string> } }
+    | undefined;
+  return args?.document?.shortcuts;
+}
 
 describe('shortcut bindings', () => {
   it('spells a press as modifiers and one lower-cased key', () => {
@@ -96,17 +117,18 @@ describe('shortcut bindings', () => {
 });
 
 describe('shortcut store', () => {
-  it('keeps a rebound key, spelled one way, and stores it', async () => {
+  it('keeps a rebound key, spelled one way, and writes it down', async () => {
     const { useShortcutStore } = await import('./shortcuts');
     useShortcutStore.getState().setBinding('session.new', 'shift+mod+P');
     expect(useShortcutStore.getState().bindings['session.new']).toBe(
       'mod+shift+p',
     );
-    expect(
-      JSON.parse(localStorage.getItem('srud.shortcuts') as string),
-    ).toMatchObject({
-      'session.new': 'mod+shift+p',
-    });
+    // The write leaves the store on its next turn rather than blocking the click.
+    await vi.waitFor(() =>
+      expect(savedBindings()).toMatchObject({
+        'session.new': 'mod+shift+p',
+      }),
+    );
   });
 
   it('refuses a binding it cannot parse', async () => {
@@ -124,15 +146,12 @@ describe('shortcut store', () => {
     expect(useShortcutStore.getState().bindings['session.new']).toBe('mod+n');
   });
 
-  it('starts from what was stored, ignoring entries that no longer read', async () => {
-    localStorage.setItem(
-      'srud.shortcuts',
-      JSON.stringify({
-        'session.new': 'mod+alt+n',
-        'settings.open': 'nonsense',
-      }),
-    );
-    const { useShortcutStore } = await import('./shortcuts');
+  it('starts from what the file holds, ignoring entries that no longer read', async () => {
+    const { hydrateShortcuts, useShortcutStore } = await import('./shortcuts');
+    hydrateShortcuts({
+      'session.new': 'mod+alt+n',
+      'settings.open': 'nonsense',
+    });
     const bindings = useShortcutStore.getState().bindings;
     expect(bindings['session.new']).toBe('mod+alt+n');
     // Fell back rather than leaving the action with no way to reach it.

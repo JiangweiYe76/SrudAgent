@@ -16,6 +16,8 @@
 //! it. The one store is shared between the settings panel and the agent, so a
 //! provider added at runtime takes effect without a restart.
 
+mod settings;
+
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -440,6 +442,22 @@ fn is_image_path(path: &std::path::Path) -> bool {
     path.is_absolute() && image_mime(path).is_some()
 }
 
+/// The settings the window was last drawn with.
+///
+/// `None` means there is nothing to read — a first launch, or a file this build
+/// cannot parse. The window starts on its defaults either way, and the file is
+/// written only once something is changed.
+#[tauri::command]
+fn settings_load() -> Option<settings::Settings> {
+    settings::load()
+}
+
+/// Records what the window should come back as.
+#[tauri::command]
+fn settings_save(document: settings::Settings) -> Result<(), String> {
+    settings::save(&document).map_err(|error| error.to_string())
+}
+
 /// Reads an image named by path, from the clipboard or from a message.
 ///
 /// Some Linux clipboards carry a file path rather than the image bytes, and a
@@ -668,6 +686,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             rpc_request,
             rpc_client_notify,
+            settings_load,
+            settings_save,
             read_image_file,
             read_clipboard
         ])

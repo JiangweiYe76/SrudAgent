@@ -1,15 +1,11 @@
 import { useEffect } from 'react';
 import { create } from 'zustand';
+import { saveAppearance } from './settings';
+import type { ThemeMode } from './settings';
 
-export type ThemeMode = 'light' | 'dark' | 'system';
+export type { ThemeMode };
 
-const STORAGE_KEY = 'srud.theme';
 const DARK_QUERY = '(prefers-color-scheme: dark)';
-
-function readStoredMode(): ThemeMode {
-  const raw = localStorage.getItem(STORAGE_KEY);
-  return raw === 'light' || raw === 'dark' || raw === 'system' ? raw : 'system';
-}
 
 function prefersDark(): boolean {
   return window.matchMedia(DARK_QUERY).matches;
@@ -21,12 +17,19 @@ interface ThemeState {
 }
 
 export const useThemeStore = create<ThemeState>((set) => ({
-  mode: readStoredMode(),
+  mode: 'system',
   setMode: (mode) => {
-    localStorage.setItem(STORAGE_KEY, mode);
     set({ mode });
+    void saveAppearance({ theme: mode });
   },
 }));
+
+/** Adopts the theme the settings file held, before the first render. */
+export function hydrateTheme(mode: string): void {
+  const valid =
+    mode === 'light' || mode === 'dark' || mode === 'system' ? mode : 'system';
+  useThemeStore.setState({ mode: valid });
+}
 
 export function applyTheme(mode: ThemeMode): void {
   const dark = mode === 'dark' || (mode === 'system' && prefersDark());

@@ -1,53 +1,59 @@
 // @vitest-environment jsdom
 //
-// The store reads storage when the module loads, so the loading cases are checked
-// by importing it again with the value already in place. Setting the store by
-// hand would skip the reading, which is the part that can be wrong.
+// The level lives in a settings file the host owns, so what these tests watch is
+// the bridge: a click has to reach the webview and leave the document holding
+// the level, in that order.
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { applyZoom, useZoomStore } from './zoom';
+import { applyZoom, hydrateZoom, useZoomStore } from './zoom';
 
 // The zoom is the webview's, so that is what the tests watch. A record of the calls
 // rather than a plain stub, so a test can say what was asked for and not merely that
 // something was.
 const mocks = vi.hoisted(() => ({
   setZoom: vi.fn(async (_level: number) => {}),
+  invoke: vi.fn(
+    async (_cmd: string, _args?: unknown): Promise<unknown> => null,
+  ),
 }));
 
 vi.mock('@tauri-apps/api/webview', () => ({
   getCurrentWebview: () => ({ setZoom: mocks.setZoom }),
 }));
 
+vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }));
+
 beforeEach(() => {
-  localStorage.clear();
   // Reset rather than clear the calls: a test that installs its own implementation
   // with `mockImplementation` would otherwise leave it in place, and the next test's
   // `applyZoom` would wait forever on a promise that test cannot release.
   mocks.setZoom.mockReset();
   mocks.setZoom.mockImplementation(async (_level: number) => {});
-  vi.resetModules();
+  mocks.invoke.mockClear();
+  useZoomStore.setState({ level: 1 });
 });
 
-/** Loads the module as if the app were starting with `stored` already saved. */
-async function levelAtStartup(stored: string | null): Promise<number> {
-  if (stored !== null) localStorage.setItem('srud.zoom', stored);
-  const fresh = await import('./zoom');
-  return fresh.useZoomStore.getState().level;
+/** The zoom the last save carried, or undefined when nothing was saved. */
+function savedZoom(): unknown {
+  const saves = mocks.invoke.mock.calls.filter(
+    ([cmd]) => cmd === 'settings_save',
+  );
+  const args = saves[saves.length - 1]?.[1] as
+    | { document?: { appearance?: { zoom?: number } } }
+    | undefined;
+  return args?.document?.appearance?.zoom;
 }
 
-describe('loading', () => {
-  it('takes the level that was chosen', async () => {
-    expect(await levelAtStartup('1.5')).toBe(1.5);
+describe('hydrate', () => {
+  it('takes the level the settings file holds', () => {
+    hydrateZoom(1.5);
+    expect(useZoomStore.getState().level).toBe(1.5);
   });
 
-  it('falls back to 1 when nothing was saved', async () => {
-    expect(await levelAtStartup(null)).toBe(1);
-  });
-
-  it('falls back to 1 for a level that was never offered', async () => {
+  it('falls back to 1 for a level that was never offered', () => {
     // 1.1 sits between 1 and 1.25, so no button could show it as chosen. Honouring
     // it would put the settings in a state they cannot represent.
-    expect(await levelAtStartup('1.1')).toBe(1);
-    expect(await levelAtStartup('nonsense')).toBe(1);
+    hydrateZoom(1.1);
+    expect(useZoomStore.getState().level).toBe(1);
   });
 });
 
@@ -58,7 +64,7 @@ describe('setLevel', () => {
     // visible.
     await useZoomStore.getState().setLevel(2);
     expect(useZoomStore.getState().level).toBe(2);
-    expect(localStorage.getItem('srud.zoom')).toBe('2');
+    expect(savedZoom()).toBe(2);
     expect(mocks.setZoom).toHaveBeenCalledWith(2);
   });
 
@@ -80,12 +86,12 @@ describe('setLevel', () => {
 
     const pending = useZoomStore.getState().setLevel(1.5);
     expect(useZoomStore.getState().level).toBe(before);
-    expect(localStorage.getItem('srud.zoom')).toBeNull();
+    expect(savedZoom()).toBeUndefined();
 
     release();
     await pending;
     expect(useZoomStore.getState().level).toBe(1.5);
-    expect(localStorage.getItem('srud.zoom')).toBe('1.5');
+    expect(savedZoom()).toBe(1.5);
   });
 
   it('records only the newest of two clicks that answer out of order', async () => {
@@ -109,11 +115,12 @@ describe('setLevel', () => {
     gates[1]();
     await second;
     expect(useZoomStore.getState().level).toBe(2);
+    expect(savedZoom()).toBe(2);
 
     gates[0]();
     await first;
     expect(useZoomStore.getState().level).toBe(2);
-    expect(localStorage.getItem('srud.zoom')).toBe('2');
+    expect(savedZoom()).toBe(2);
   });
 });
 
@@ -155,7 +162,7 @@ describe('applyZoom', () => {
 
     await useZoomStore.getState().setLevel(1.5);
     expect(useZoomStore.getState().level).toBe(1.5);
-    expect(localStorage.getItem('srud.zoom')).toBe('1.5');
+    expect(savedZoom()).toBe(1.5);
 
     warn.mockRestore();
   });

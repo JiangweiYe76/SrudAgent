@@ -3,11 +3,23 @@
 // The settings row is the only place a binding is written, so this covers what
 // a user can do there: read the current key, record a new one, be refused when
 // it is unusable or taken, back out with Escape, and reset.
-import { describe, it, expect, beforeAll, afterEach, beforeEach } from 'vitest';
+import {
+  describe,
+  it,
+  expect,
+  beforeAll,
+  afterEach,
+  beforeEach,
+  vi,
+} from 'vitest';
 import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react';
 import { ShortcutsPanel } from './ShortcutsPanel';
 import { DEFAULT_BINDINGS, useShortcutStore } from '@/lib/shortcuts';
+
+// A rebound key is written through the host's settings file, which a test
+// process does not have.
+vi.mock('@tauri-apps/api/core', () => ({ invoke: async () => null }));
 
 let container: HTMLDivElement;
 let root: Root;
