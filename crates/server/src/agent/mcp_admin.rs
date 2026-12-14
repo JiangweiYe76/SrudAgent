@@ -30,7 +30,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 impl Agent {
     /// The MCP server configuration, when the host supplied one.
     pub(super) fn mcp_store(&self) -> Result<&Arc<McpStore>, AcpError> {
-        self.runtime.mcp.as_ref().ok_or_else(|| {
+        self.runtime.mcp.store.as_ref().ok_or_else(|| {
             AcpError::new(
                 METHOD_NOT_FOUND,
                 "this agent was not given an MCP server configuration",

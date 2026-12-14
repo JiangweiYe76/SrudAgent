@@ -205,7 +205,7 @@ impl Agent {
     /// is what a host that keeps no such file should say.
     #[must_use]
     pub fn with_mcp_store(mut self, store: Arc<McpStore>) -> Self {
-        self.runtime.mcp = Some(store);
+        self.runtime.mcp.store = Some(store);
         self
     }
 

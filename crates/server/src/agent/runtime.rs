@@ -15,11 +15,10 @@ use srud_core::types::TurnInput;
 use srud_protocol::acp::{AcpError, SessionId};
 use srud_protocol::error::{INTERNAL_ERROR, SESSION_BUSY};
 
-use super::mcp::{mcp_sections, tools_for};
+use super::mcp::McpService;
 use super::model::{context_size, model_label, resolve_client};
 use super::{session_not_found, Agent, ModelProviders};
 use crate::events::{EventHub, TurnSink};
-use crate::mcp_config::McpStore;
 use crate::sessions::SessionManager;
 
 /// The services an agent runs against.
@@ -34,7 +33,7 @@ pub(crate) struct Runtime {
     pub(super) tool_policy: ToolPolicy,
     pub(super) model: Option<Arc<dyn ModelClient>>,
     pub(super) providers: Option<ModelProviders>,
-    pub(super) mcp: Option<Arc<McpStore>>,
+    pub(super) mcp: McpService,
     pub(super) active_sinks: Arc<Mutex<HashMap<SessionId, TurnSink>>>,
     pub(super) watched_jobs: Arc<Mutex<HashSet<SessionId>>>,
     pub(super) shutting_down: Arc<AtomicBool>,
@@ -48,14 +47,16 @@ impl Runtime {
         tools: Arc<ToolRegistry>,
         providers: Option<ModelProviders>,
     ) -> Self {
+        let sessions = Arc::new(SessionManager::new());
+        let hub = EventHub::new();
         Self {
             model,
             providers,
-            mcp: None,
+            mcp: McpService::new(None, Arc::clone(&sessions), hub.clone()),
             tools,
             tool_policy: ToolPolicy::default(),
-            sessions: Arc::new(SessionManager::new()),
-            hub: EventHub::new(),
+            sessions,
+            hub,
             active_sinks: Arc::new(Mutex::new(HashMap::new())),
             watched_jobs: Arc::new(Mutex::new(HashSet::new())),
             shutting_down: Arc::new(AtomicBool::new(false)),
@@ -72,12 +73,10 @@ impl Runtime {
             .sessions
             .profile(id, &self.tool_policy)
             .unwrap_or_default();
-        profile
-            .instructions
-            .extend(mcp_sections(&self.sessions, id));
+        profile.instructions.extend(self.mcp.sections(id));
         TurnPlan {
             profile,
-            tools: tools_for(&self.sessions, &self.tools, id),
+            tools: self.mcp.tools(id, &self.tools),
             model_label: model_label(self.providers.as_ref(), &self.sessions, id),
         }
     }
