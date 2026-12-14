@@ -22,7 +22,7 @@ impl Agent {
     /// the model learns the user stopped it the same way it learns of any
     /// completion.
     pub(super) fn handle_job_kill(&self, params: Value) -> Result<JobKillResponse, AcpError> {
-        if self.shutting_down.load(Ordering::Acquire) {
+        if self.runtime.shutting_down.load(Ordering::Acquire) {
             return Err(AcpError::new(INTERNAL_ERROR, "the agent is shutting down"));
         }
 
@@ -57,6 +57,7 @@ impl Agent {
     pub(super) fn watch_jobs(&self, session_id: &SessionId) {
         {
             let mut watched = self
+                .runtime
                 .watched_jobs
                 .lock()
                 .expect("job watchers lock poisoned");
@@ -65,17 +66,15 @@ impl Agent {
             }
         }
 
-        let Some(session) = self.sessions.get(session_id) else {
+        let Some(session) = self.runtime.sessions.get(session_id) else {
             self.unwatch_jobs(session_id);
             return;
         };
         let mut events = session.jobs().subscribe();
-        let hub = self.hub.clone();
+        let hub = self.runtime.hub.clone();
         let session_id = session_id.clone();
         let wake = Wake {
-            runtime: self.turn_runtime(),
-            prompt_gate: std::sync::Arc::clone(&self.prompt_gate),
-            shutting_down: std::sync::Arc::clone(&self.shutting_down),
+            runtime: self.runtime.clone(),
             session_id: session_id.clone(),
         };
         tokio::spawn(async move {
@@ -102,7 +101,8 @@ impl Agent {
 
     /// Stops forwarding a session's job changes.
     pub(super) fn unwatch_jobs(&self, session_id: &SessionId) {
-        self.watched_jobs
+        self.runtime
+            .watched_jobs
             .lock()
             .expect("job watchers lock poisoned")
             .remove(session_id);
@@ -168,7 +168,7 @@ mod tests {
                 .await,
         );
         let id = SessionId::new(reply["sessionId"].as_str().expect("an id").to_owned());
-        let session = agent.sessions.get(&id).expect("the session");
+        let session = agent.runtime.sessions.get(&id).expect("the session");
 
         let job = session.jobs().start(JobKind::Shell, "sleep 1");
         session.jobs().mark_background(job.id);
@@ -195,7 +195,11 @@ mod tests {
         let session_id = new_session(&agent).await;
         prompt_once(&agent, &session_id).await;
 
-        let session = agent.sessions.get(&session_id).expect("the session");
+        let session = agent
+            .runtime
+            .sessions
+            .get(&session_id)
+            .expect("the session");
         let answered = session.state().history().len();
         let job = session.jobs().start(JobKind::Shell, "sleep 1");
         assert!(session.jobs().mark_background(job.id));
@@ -243,7 +247,11 @@ mod tests {
         let agent = agent(scripted(vec![]));
         initialize(&agent).await;
         let session_id = new_session(&agent).await;
-        let session = agent.sessions.get(&session_id).expect("the session");
+        let session = agent
+            .runtime
+            .sessions
+            .get(&session_id)
+            .expect("the session");
         let job = session.jobs().start(JobKind::Shell, "sleep 60");
         assert!(session.jobs().mark_background(job.id));
 
@@ -272,7 +280,11 @@ mod tests {
         let agent = agent(scripted(vec![]));
         initialize(&agent).await;
         let session_id = new_session(&agent).await;
-        let session = agent.sessions.get(&session_id).expect("the session");
+        let session = agent
+            .runtime
+            .sessions
+            .get(&session_id)
+            .expect("the session");
         let job = session.jobs().start(JobKind::Shell, "echo hi");
         assert!(session.jobs().finish(job.id, JobEnd::completed()));
 

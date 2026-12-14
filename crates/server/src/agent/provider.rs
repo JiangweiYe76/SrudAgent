@@ -18,7 +18,8 @@ use std::sync::Arc;
 impl Agent {
     /// The provider configuration, when the host supplied one.
     pub(super) fn provider_store(&self) -> Result<&Arc<ProviderStore>, AcpError> {
-        self.providers
+        self.runtime
+            .providers
             .as_ref()
             .map(|providers| &providers.store)
             .ok_or_else(|| {

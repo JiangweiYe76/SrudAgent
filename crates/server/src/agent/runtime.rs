@@ -1,7 +1,8 @@
 //! Running one turn: the services it needs, the inputs resolved from the
 //! session, and the gate that keeps a session to one turn at a time.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use srud_core::agent::AgentProfile;
@@ -18,24 +19,49 @@ use super::mcp::{mcp_sections, tools_for};
 use super::model::{context_size, model_label, resolve_client};
 use super::{session_not_found, Agent, ModelProviders};
 use crate::events::{EventHub, TurnSink};
+use crate::mcp_config::McpStore;
 use crate::sessions::SessionManager;
 
-/// The services one turn runs against.
+/// The services an agent runs against.
 ///
 /// Cloned rather than borrowed from [`Agent`], so a turn can outlive the call
 /// that started it — the job watcher starts one from its own task.
 #[derive(Clone)]
-pub(super) struct TurnRuntime {
+pub(crate) struct Runtime {
     pub(super) sessions: Arc<SessionManager>,
     pub(super) hub: EventHub,
     pub(super) tools: Arc<ToolRegistry>,
     pub(super) tool_policy: ToolPolicy,
     pub(super) model: Option<Arc<dyn ModelClient>>,
     pub(super) providers: Option<ModelProviders>,
+    pub(super) mcp: Option<Arc<McpStore>>,
     pub(super) active_sinks: Arc<Mutex<HashMap<SessionId, TurnSink>>>,
+    pub(super) watched_jobs: Arc<Mutex<HashSet<SessionId>>>,
+    pub(super) shutting_down: Arc<AtomicBool>,
+    pub(super) prompt_gate: Arc<tokio::sync::RwLock<()>>,
 }
 
-impl TurnRuntime {
+impl Runtime {
+    /// Builds the services an agent starts with.
+    pub(super) fn new(
+        model: Option<Arc<dyn ModelClient>>,
+        tools: Arc<ToolRegistry>,
+        providers: Option<ModelProviders>,
+    ) -> Self {
+        Self {
+            model,
+            providers,
+            mcp: None,
+            tools,
+            tool_policy: ToolPolicy::default(),
+            sessions: Arc::new(SessionManager::new()),
+            hub: EventHub::new(),
+            active_sinks: Arc::new(Mutex::new(HashMap::new())),
+            watched_jobs: Arc::new(Mutex::new(HashSet::new())),
+            shutting_down: Arc::new(AtomicBool::new(false)),
+            prompt_gate: Arc::new(tokio::sync::RwLock::new(())),
+        }
+    }
     /// Resolves what one turn is configured with.
     ///
     /// Read after the session's servers have settled: what a server contributes
@@ -123,7 +149,7 @@ pub(super) struct TurnRequest {
 
 /// The handles a turn runs on, before its sink is bound.
 pub(super) struct TurnRun {
-    runtime: TurnRuntime,
+    runtime: Runtime,
     session_id: SessionId,
     session: Arc<Session>,
     log: Arc<SessionLogWriter>,
@@ -252,22 +278,9 @@ fn turn_error(err: srud_core::TurnError) -> AcpError {
 }
 
 impl Agent {
-    /// The services a turn runs against, cloned from this agent.
-    pub(super) fn turn_runtime(&self) -> TurnRuntime {
-        TurnRuntime {
-            sessions: Arc::clone(&self.sessions),
-            hub: self.hub.clone(),
-            tools: Arc::clone(&self.tools),
-            tool_policy: self.tool_policy.clone(),
-            model: self.model.clone(),
-            providers: self.providers.clone(),
-            active_sinks: Arc::clone(&self.active_sinks),
-        }
-    }
-
     /// Resolves the handles one turn runs on.
     pub(super) fn turn_run(&self, session_id: &SessionId) -> Result<TurnRun, AcpError> {
-        self.turn_runtime().turn_run(session_id)
+        self.runtime.turn_run(session_id)
     }
 }
 
@@ -282,7 +295,7 @@ mod tests {
         initialize(&agent).await;
         let session_id = new_session(&agent).await;
 
-        let plan = agent.turn_runtime().plan(&session_id);
+        let plan = agent.runtime.plan(&session_id);
 
         assert!(plan.tools.contains("read"), "the agent's tools are used");
         assert_eq!(plan.profile.model, None, "no model was chosen");

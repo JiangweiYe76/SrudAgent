@@ -31,17 +31,19 @@ impl Agent {
         // set — the session opens with the picker waiting rather than with a
         // model its user never named.
         let start = self
+            .runtime
             .providers
             .as_ref()
             .and_then(|providers| providers.store.start_reference());
         let start_thinking = start.as_deref().and_then(|reference| {
-            let providers = self.providers.as_ref()?;
+            let providers = self.runtime.providers.as_ref()?;
             let (_, model) = providers.store.resolve(reference).ok()?;
             model
                 .default_thinking()
                 .map(|level| level.as_str().to_owned())
         });
         let session_id = self
+            .runtime
             .sessions
             .create_with_thinking(Some(request.cwd), start, start_thinking)
             .await
@@ -56,6 +58,7 @@ impl Agent {
         // workspace of its own instead of the directory the client named, and
         // the servers start where the session works.
         let cwd = self
+            .runtime
             .sessions
             .get(&session_id)
             .map(|session| session.cwd().to_path_buf())
@@ -67,11 +70,11 @@ impl Agent {
         // not declare fails the call; a server that cannot be reached leaves the
         // session running without its tools.
         if let Err(err) = self.prepare_session_tools(&session_id, request.meta.as_ref()) {
-            self.sessions.remove(&session_id).await;
+            self.runtime.sessions.remove(&session_id).await;
             return Err(err);
         }
         if let Err(err) = self.start_mcp_servers(&session_id, &cwd, &request.mcp_servers) {
-            self.sessions.remove(&session_id).await;
+            self.runtime.sessions.remove(&session_id).await;
             return Err(err);
         }
         let mut response = NewSessionResponse::new(session_id.clone());
@@ -107,7 +110,7 @@ impl Agent {
         }
         // This agent never issues a cursor, so a cursor names no page to resume.
         Ok(ListSessionsResponse::new(
-            self.sessions.list(request.cwd.as_deref()).await,
+            self.runtime.sessions.list(request.cwd.as_deref()).await,
         ))
     }
 
@@ -115,7 +118,7 @@ impl Agent {
         let request: CloseSessionRequest = parse_params(params)?;
         // Closing is idempotent: a session that is no longer held has nothing
         // to stop or release, so it answers with the same empty result.
-        if self.sessions.get(&request.session_id).is_none() {
+        if self.runtime.sessions.get(&request.session_id).is_none() {
             return Ok(());
         }
         // ACP requires the ongoing work to be cancelled and finished before the
@@ -129,7 +132,7 @@ impl Agent {
         }
         // Closing leaves the log where it is: the session is over, not deleted, and
         // is what the next `session/list` reports so a client can load it again.
-        self.sessions.forget(&request.session_id);
+        self.runtime.sessions.forget(&request.session_id);
         self.unwatch_jobs(&request.session_id);
         Ok(())
     }
@@ -141,6 +144,7 @@ impl Agent {
         // closes it first. Refusing keeps the two meanings apart and keeps a turn
         // from writing into a log this call is about to unlink.
         if self
+            .runtime
             .active_sinks
             .lock()
             .expect("active sinks lock poisoned")
@@ -151,7 +155,7 @@ impl Agent {
                 "the session has an active turn; cancel it before deleting",
             ));
         }
-        let removed = self.sessions.remove(&request.session_id).await;
+        let removed = self.runtime.sessions.remove(&request.session_id).await;
         self.unwatch_jobs(&request.session_id);
         if !removed {
             return Err(session_not_found(&request.session_id));
@@ -173,7 +177,12 @@ impl Agent {
     /// later and report it there.
     pub(super) async fn name_from_first_prompt(&self, session_id: &SessionId, text: &str) {
         let title = title_from_prompt(text);
-        if let Ok(true) = self.sessions.name_if_unnamed(session_id, &title).await {
+        if let Ok(true) = self
+            .runtime
+            .sessions
+            .name_if_unnamed(session_id, &title)
+            .await
+        {
             self.broadcast_title(session_id, Some(title));
         }
     }
@@ -184,6 +193,7 @@ impl Agent {
     ) -> Result<SetSessionTitleResponse, AcpError> {
         let request: SetSessionTitleRequest = parse_params(params)?;
         match self
+            .runtime
             .sessions
             .set_title(&request.session_id, &request.title)
             .await
@@ -199,7 +209,7 @@ impl Agent {
         }
         // Echo the effective title rather than the request's, so a blank title
         // is reported as the clear it was.
-        let title = self.sessions.title(&request.session_id);
+        let title = self.runtime.sessions.title(&request.session_id);
         self.broadcast_title(&request.session_id, title.clone());
         Ok(SetSessionTitleResponse { title, meta: None })
     }
@@ -211,6 +221,7 @@ impl Agent {
     pub(super) async fn handle_fork(&self, params: Value) -> Result<ForkSessionResponse, AcpError> {
         let request: ForkSessionRequest = parse_params(params)?;
         let session_id = self
+            .runtime
             .sessions
             .fork(&request.session_id, request.title)
             .await
@@ -248,18 +259,20 @@ impl Agent {
         let Some(extra) = session_tool_policy(meta)? else {
             return Ok(());
         };
-        let mut policy = self.tool_policy.clone();
+        let mut policy = self.runtime.tool_policy.clone();
         policy.deny.extend(extra.deny);
         policy.overridable.extend(extra.overridable);
 
         let (tools, _) =
-            crate::tools::rebuild(&self.tools, Vec::new(), &policy).map_err(|err| {
+            crate::tools::rebuild(&self.runtime.tools, Vec::new(), &policy).map_err(|err| {
                 AcpError::new(
                     INTERNAL_ERROR,
                     format!("cannot assemble the session's tools: {err}"),
                 )
             })?;
-        if !self.sessions.set_tool_policy(id, policy) || !self.sessions.set_tools(id, tools) {
+        if !self.runtime.sessions.set_tool_policy(id, policy)
+            || !self.runtime.sessions.set_tools(id, tools)
+        {
             return Err(session_not_found(id));
         }
         Ok(())
@@ -353,7 +366,11 @@ mod tests {
         );
         let id = SessionId::new(reply["sessionId"].as_str().expect("an id").to_owned());
 
-        let tools = agent.sessions.tools(&id).expect("the session was prepared");
+        let tools = agent
+            .runtime
+            .sessions
+            .tools(&id)
+            .expect("the session was prepared");
         assert!(tools.contains("read"));
         assert!(!tools.contains("shell"));
     }
