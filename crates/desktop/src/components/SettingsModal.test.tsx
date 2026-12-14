@@ -17,11 +17,16 @@ import { useZoomStore } from '@/lib/zoom';
 // Recorded rather than merely stubbed, so the test can say what was asked for.
 const mocks = vi.hoisted(() => ({
   setZoom: vi.fn(async (_level: number) => {}),
+  invoke: vi.fn(
+    async (_cmd: string, _args?: unknown): Promise<unknown> => null,
+  ),
 }));
 
 vi.mock('@tauri-apps/api/webview', () => ({
   getCurrentWebview: () => ({ setZoom: mocks.setZoom }),
 }));
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }));
 
 let container: HTMLDivElement;
 let root: Root;
@@ -64,6 +69,7 @@ beforeAll(() => {
 beforeEach(() => {
   localStorage.clear();
   mocks.setZoom.mockClear();
+  mocks.invoke.mockClear();
   useZoomStore.setState({ level: 1 });
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -99,7 +105,15 @@ describe('SettingsModal zoom', () => {
     await choose('150%');
     expect(mocks.setZoom).toHaveBeenCalledWith(1.5);
     expect(useZoomStore.getState().level).toBe(1.5);
-    expect(localStorage.getItem('srud.zoom')).toBe('1.5');
+    // The level has to survive the next launch, so the click reaches the file too.
+    await vi.waitFor(() => {
+      const save = mocks.invoke.mock.calls.find(
+        ([command]) => command === 'settings_save',
+      );
+      expect(save?.[1]).toMatchObject({
+        document: { appearance: { zoom: 1.5 } },
+      });
+    });
   });
 
   it('opens on the level that was saved, not on 100%', () => {
