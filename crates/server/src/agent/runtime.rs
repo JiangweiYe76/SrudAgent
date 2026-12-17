@@ -17,13 +17,13 @@ use srud_protocol::error::{INTERNAL_ERROR, SESSION_BUSY};
 
 use super::mcp::McpService;
 use super::model::{context_size, model_label, resolve_client};
-use super::{session_not_found, Agent, ModelProviders};
+use super::{session_not_found, ModelProviders};
 use crate::events::{EventHub, TurnSink};
 use crate::sessions::SessionManager;
 
 /// The services an agent runs against.
 ///
-/// Cloned rather than borrowed from [`Agent`], so a turn can outlive the call
+/// Cloned rather than borrowed from the agent, so a turn can outlive the call
 /// that started it — the job watcher starts one from its own task.
 #[derive(Clone)]
 pub(crate) struct Runtime {
@@ -65,14 +65,12 @@ impl Runtime {
     }
     /// Resolves what one turn is configured with.
     ///
-    /// Read after the session's servers have settled: what a server contributes
-    /// to the tool set and to the instruction is only known once it has
-    /// connected, and the first turn waits for it.
-    fn plan(&self, id: &SessionId) -> TurnPlan {
-        let mut profile = self
-            .sessions
-            .profile(id, &self.tool_policy)
-            .unwrap_or_default();
+    /// Takes the profile the turn already resolved, so the session's definition
+    /// is read once per turn. The servers' contribution is read here rather
+    /// than with it: that part is only known once they have connected, and the
+    /// first turn waits for them.
+    fn plan(&self, id: &SessionId, profile: &AgentProfile) -> TurnPlan {
+        let mut profile = profile.clone();
         profile.instructions.extend(self.mcp.sections(id));
         TurnPlan {
             profile,
@@ -105,6 +103,7 @@ impl Runtime {
         )?;
         Ok(TurnRun {
             runtime: self.clone(),
+            profile,
             session_id: id.clone(),
             session,
             log,
@@ -149,6 +148,8 @@ pub(super) struct TurnRequest {
 /// The handles a turn runs on, before its sink is bound.
 pub(super) struct TurnRun {
     runtime: Runtime,
+    /// The definition this turn resolved when it was prepared.
+    profile: AgentProfile,
     session_id: SessionId,
     session: Arc<Session>,
     log: Arc<SessionLogWriter>,
@@ -230,7 +231,10 @@ impl BoundTurn {
     /// that lands while it runs replaces the session's set, and the turn keeps
     /// the one it was asked to run with.
     pub async fn run(self, request: TurnRequest) -> Result<srud_core::turn::TurnResult, AcpError> {
-        let plan = self.run.runtime.plan(&self.run.session_id);
+        let plan = self
+            .run
+            .runtime
+            .plan(&self.run.session_id, &self.run.profile);
         let result = srud_core::turn::run_turn_with(
             &self.run.session,
             request.input,
@@ -276,17 +280,11 @@ fn turn_error(err: srud_core::TurnError) -> AcpError {
     }
 }
 
-impl Agent {
-    /// Resolves the handles one turn runs on.
-    pub(super) fn turn_run(&self, session_id: &SessionId) -> Result<TurnRun, AcpError> {
-        self.runtime.turn_run(session_id)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::agent::support::{initialize, new_session, scripted};
+    use crate::agent::Agent;
 
     #[tokio::test]
     async fn a_plan_carries_the_session_tools_and_its_empty_definition() {
@@ -294,7 +292,7 @@ mod tests {
         initialize(&agent).await;
         let session_id = new_session(&agent).await;
 
-        let plan = agent.runtime.plan(&session_id);
+        let plan = agent.runtime.plan(&session_id, &AgentProfile::default());
 
         assert!(plan.tools.contains("read"), "the agent's tools are used");
         assert_eq!(plan.profile.model, None, "no model was chosen");

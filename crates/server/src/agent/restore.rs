@@ -40,7 +40,17 @@ impl Agent {
         }
         // The servers the session was created with: ACP carries them again on
         // resume, because a log holds no record of what was spawned.
-        self.attach_mcp_servers_if_needed(&request.session_id, &loaded.cwd, &request.mcp_servers)?;
+        let tools = self
+            .runtime
+            .mcp
+            .tools(&request.session_id, &self.runtime.tools);
+        self.runtime.mcp.attach_if_needed(
+            &request.session_id,
+            &loaded.cwd,
+            &request.mcp_servers,
+            tools,
+            &self.runtime.tool_policy,
+        )?;
         self.watch_jobs(&request.session_id);
         // No replay: a client asking to resume is saying it already has the
         // conversation.
@@ -62,7 +72,17 @@ impl Agent {
             self.runtime.sessions.forget(&request.session_id);
             return Err(err);
         }
-        self.attach_mcp_servers_if_needed(&request.session_id, &loaded.cwd, &request.mcp_servers)?;
+        let tools = self
+            .runtime
+            .mcp
+            .tools(&request.session_id, &self.runtime.tools);
+        self.runtime.mcp.attach_if_needed(
+            &request.session_id,
+            &loaded.cwd,
+            &request.mcp_servers,
+            tools,
+            &self.runtime.tool_policy,
+        )?;
         self.watch_jobs(&request.session_id);
 
         // Replayed before the response, because ACP requires the client to have
