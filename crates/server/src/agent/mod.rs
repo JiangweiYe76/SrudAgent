@@ -59,10 +59,8 @@
 //! environment-configured host both want. [`Agent::with_providers`] adds the
 //! resolvable path on top.
 
-use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -77,10 +75,8 @@ use srud_protocol::acp::{
 };
 use srud_protocol::error::{INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, SESSION_NOT_FOUND};
 
-use crate::events::{EventHub, TurnSink};
 use crate::mcp_config::McpStore;
 use crate::providers::{ModelFactory, ProviderStore};
-use crate::sessions::SessionManager;
 mod compact;
 mod jobs;
 mod mcp;
@@ -97,6 +93,8 @@ mod skills;
 mod support;
 mod turn;
 mod wake;
+
+use runtime::Runtime;
 
 pub use methods::{MethodFuture, MethodHandler, MethodTable};
 
@@ -138,36 +136,9 @@ impl ModelProviders {
 
 /// An ACP v1 agent backed by the core runtime.
 pub struct Agent {
-    /// The client used when a session names no model: one older than the
-    /// provider file, which ran on whatever the host had fixed. `None` when the
-    /// host fixed nothing, which is only possible alongside providers — there,
-    /// every session that can run names its own model. Also the whole answer for
-    /// an agent built without providers.
-    model: Option<Arc<dyn ModelClient>>,
-    /// The configurable providers, when the host supplied them.
-    providers: Option<ModelProviders>,
-    /// The MCP servers a client reads and writes through
-    /// `_srud/unstable/mcp/*`, when the host supplied a file for them.
-    mcp: Option<Arc<McpStore>>,
-    tools: Arc<ToolRegistry>,
-    /// Which offered tools a session keeps when its sources are assembled.
-    tool_policy: ToolPolicy,
-    sessions: Arc<SessionManager>,
-    hub: EventHub,
-    /// Shared with the job watcher, which can start a wake turn on its own.
-    active_sinks: Arc<Mutex<HashMap<SessionId, TurnSink>>>,
-    /// Sessions whose job changes are already being forwarded to clients.
-    watched_jobs: Mutex<HashSet<SessionId>>,
+    /// Everything a turn needs that is not protocol state.
+    pub(super) runtime: Runtime,
     initialized: AtomicBool,
-    /// Set once the host has begun shutting down. New prompts and steers are
-    /// refused from that point on, so a drain cannot be extended by new work.
-    shutting_down: Arc<AtomicBool>,
-    /// Held for reading by every prompt; [`Agent::shutdown`] probes the write
-    /// side to see whether any is left.
-    ///
-    /// The write side can be taken only once every in-flight prompt has left,
-    /// so a successful probe means every turn has settled.
-    prompt_gate: Arc<tokio::sync::RwLock<()>>,
     methods: MethodTable,
 }
 
@@ -204,10 +175,10 @@ impl Agent {
     /// plugin or an MCP server.
     #[must_use]
     pub fn with_tool_policy(mut self, policy: ToolPolicy) -> Self {
-        let (tools, _) = crate::tools::rebuild(&self.tools, Vec::new(), &policy)
+        let (tools, _) = crate::tools::rebuild(&self.runtime.tools, Vec::new(), &policy)
             .expect("the agent's tool set has unique names");
-        self.tools = tools;
-        self.tool_policy = policy;
+        self.runtime.tools = tools;
+        self.runtime.tool_policy = policy;
         self
     }
 
@@ -221,18 +192,8 @@ impl Agent {
         methods: MethodTable,
     ) -> Self {
         Self {
-            model,
-            providers,
-            mcp: None,
-            tools,
-            tool_policy: ToolPolicy::default(),
-            sessions: Arc::new(SessionManager::new()),
-            hub: EventHub::new(),
-            active_sinks: Arc::new(Mutex::new(HashMap::new())),
-            watched_jobs: Mutex::new(HashSet::new()),
+            runtime: Runtime::new(model, tools, providers),
             initialized: AtomicBool::new(false),
-            shutting_down: Arc::new(AtomicBool::new(false)),
-            prompt_gate: Arc::new(tokio::sync::RwLock::new(())),
             methods,
         }
     }
@@ -244,14 +205,14 @@ impl Agent {
     /// is what a host that keeps no such file should say.
     #[must_use]
     pub fn with_mcp_store(mut self, store: Arc<McpStore>) -> Self {
-        self.mcp = Some(store);
+        self.runtime.mcp.store = Some(store);
         self
     }
 
     /// Subscribes to the outgoing `session/update` notifications.
     #[must_use]
     pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<Notification<SessionNotification>> {
-        self.hub.subscribe()
+        self.runtime.hub.subscribe()
     }
 
     /// Subscribes to SrudAgent's own notifications.
@@ -262,7 +223,7 @@ impl Agent {
     pub fn subscribe_status(
         &self,
     ) -> tokio::sync::broadcast::Receiver<Notification<serde_json::Value>> {
-        self.hub.subscribe_status()
+        self.runtime.hub.subscribe_status()
     }
 
     /// Stops accepting new prompts and steers, and waits for every in-flight
@@ -277,20 +238,22 @@ impl Agent {
     /// process crash; the next load or resume closes it with a synthetic
     /// interruption.
     pub async fn shutdown(&self, timeout: Duration) -> bool {
-        self.shutting_down.store(true, Ordering::Release);
+        self.runtime.shutting_down.store(true, Ordering::Release);
 
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            self.sessions.interrupt_all();
+            self.runtime.sessions.interrupt_all();
             // Repeated because a turn that had already claimed its session can
             // still start a job after the first pass.
-            self.sessions.cancel_jobs();
+            self.runtime.sessions.cancel_jobs();
 
             // Every turn holds a read guard for its whole run — a prompt, or a
             // wake the job watcher started — so a write that becomes available
             // means none is left. Probing rather than awaiting the lock keeps
             // the loop free to re-signal a turn that claims the session late.
-            if self.prompt_gate.try_write().is_ok() && self.sessions.running_jobs() == 0 {
+            if self.runtime.prompt_gate.try_write().is_ok()
+                && self.runtime.sessions.running_jobs() == 0
+            {
                 return true;
             }
 
@@ -381,7 +344,7 @@ impl Agent {
             None => MaybeUndefined::Null,
         };
         let update = SessionInfoUpdate::new().title(title);
-        self.hub.send(Notification {
+        self.runtime.hub.send(Notification {
             method: CLIENT_METHOD_NAMES.session_update.into(),
             params: Some(SessionNotification::new(
                 session_id.clone(),
@@ -391,7 +354,10 @@ impl Agent {
     }
 
     fn require_session(&self, id: &SessionId) -> Result<Arc<Session>, AcpError> {
-        self.sessions.get(id).ok_or_else(|| session_not_found(id))
+        self.runtime
+            .sessions
+            .get(id)
+            .ok_or_else(|| session_not_found(id))
     }
 }
 
@@ -440,8 +406,8 @@ mod tests {
         };
         let agent = Agent::new(scripted(vec![]), crate::standard_tools()).with_tool_policy(policy);
 
-        assert!(agent.tools.contains("read"));
-        assert!(!agent.tools.contains("shell"));
+        assert!(agent.runtime.tools.contains("read"));
+        assert!(!agent.runtime.tools.contains("shell"));
     }
 
     #[tokio::test]

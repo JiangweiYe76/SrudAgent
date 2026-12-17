@@ -20,7 +20,7 @@ impl Agent {
     /// `None` for a session that does not exist. The available list is the set
     /// this build advertises: workspace write and full access.
     pub(super) fn mode_state(&self, id: &SessionId) -> Option<SessionModeState> {
-        let level = self.sessions.sandbox_level(id)?;
+        let level = self.runtime.sessions.sandbox_level(id)?;
         Some(SessionModeState::new(
             level.id(),
             available_modes().to_vec(),
@@ -54,6 +54,7 @@ impl Agent {
         }
 
         match self
+            .runtime
             .sessions
             .set_sandbox_level(&request.session_id, level)
             .await
@@ -68,7 +69,7 @@ impl Agent {
             }
         }
 
-        self.hub.send(Notification {
+        self.runtime.hub.send(Notification {
             method: CLIENT_METHOD_NAMES.session_update.into(),
             params: Some(SessionNotification::new(
                 request.session_id.clone(),

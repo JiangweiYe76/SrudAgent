@@ -38,11 +38,37 @@ const MAX_CONCURRENT_CONNECTS: usize = 4;
 /// list would otherwise silently lack what the user configured.
 const STARTUP_WAIT: Duration = Duration::from_secs(5);
 
-impl Agent {
+/// The MCP servers a session attaches, and the lifecycle around them.
+///
+/// Holds the configured server file and the session registry the connections
+/// are recorded in. Tool and policy inputs stay with the caller, so this type
+/// owns only what is specific to MCP.
+#[derive(Clone)]
+pub(crate) struct McpService {
+    pub(super) store: Option<Arc<crate::mcp_config::McpStore>>,
+    sessions: Arc<SessionManager>,
+    hub: EventHub,
+}
+
+impl McpService {
+    /// Builds the service over the session registry it records into.
+    #[must_use]
+    pub(super) fn new(
+        store: Option<Arc<crate::mcp_config::McpStore>>,
+        sessions: Arc<SessionManager>,
+        hub: EventHub,
+    ) -> Self {
+        Self {
+            store,
+            sessions,
+            hub,
+        }
+    }
+
     /// Starts connecting the servers this session was asked to run with.
     ///
-    /// The transports are resolved here, so a transport this agent does not
-    /// declare is still a bad request. The connections themselves run after
+    /// The transports are resolved here, so a transport this build does not
+    /// support is still a bad request. The connections themselves run after
     /// the session answers; the tools they declare are attached when ready.
     ///
     /// # Errors
@@ -50,11 +76,13 @@ impl Agent {
     /// [`INVALID_PARAMS`] for a transport this agent does not declare — the
     /// capabilities never offered it, so the client is out of contract rather
     /// than unlucky — and the session-not-found error when it went away.
-    pub(super) fn start_mcp_servers(
+    pub(super) fn start(
         &self,
         id: &SessionId,
         cwd: &Path,
         servers: &[McpServer],
+        base: Arc<ToolRegistry>,
+        fallback_policy: &ToolPolicy,
     ) -> Result<(), AcpError> {
         if servers.is_empty() {
             return Ok(());
@@ -77,13 +105,12 @@ impl Agent {
         publish_mcp_status(&self.sessions, &self.hub, id, &states);
 
         let sessions = Arc::clone(&self.sessions);
-        let base = self.tools_for(id);
         let hub = self.hub.clone();
         let task_id = id.clone();
         let policy = self
             .sessions
             .tool_policy(id)
-            .unwrap_or_else(|| self.tool_policy.clone());
+            .unwrap_or_else(|| fallback_policy.clone());
         let task = tokio::spawn(async move {
             connect_all(sessions, base, policy, hub, task_id, transports, states).await;
         });
@@ -96,25 +123,27 @@ impl Agent {
     /// A session that is still open keeps the connections it has: the list it
     /// names again is the one it was opened with. A session whose servers
     /// failed is retried.
-    pub(super) fn attach_mcp_servers_if_needed(
+    pub(super) fn attach_if_needed(
         &self,
         id: &SessionId,
         cwd: &Path,
         servers: &[McpServer],
+        base: Arc<ToolRegistry>,
+        fallback_policy: &ToolPolicy,
     ) -> Result<(), AcpError> {
         match self.sessions.mcp_phase(id) {
             Some(McpPhase::Connecting | McpPhase::Ready) => {
                 // A session opened again is told the state it already had; a
                 // client that reloaded did not hear the earlier notifications.
-                self.republish_mcp_status(id);
+                self.republish_status(id);
                 Ok(())
             }
-            _ => self.start_mcp_servers(id, cwd, servers),
+            _ => self.start(id, cwd, servers, base, fallback_policy),
         }
     }
 
     /// Re-sends the last MCP status of a session, when it has one.
-    fn republish_mcp_status(&self, id: &SessionId) {
+    fn republish_status(&self, id: &SessionId) {
         let Some(status) = self.sessions.mcp_status(id) else {
             return;
         };
@@ -128,7 +157,7 @@ impl Agent {
     ///
     /// Bounded: a server that does not answer in time does not hold the
     /// conversation, and its tools are simply absent from this turn.
-    pub(super) async fn await_mcp_startup(&self, id: &SessionId) {
+    pub(super) async fn await_startup(&self, id: &SessionId) {
         if !self.sessions.take_mcp_wait(id) {
             return;
         }
@@ -140,39 +169,73 @@ impl Agent {
     /// The set its MCP servers contributed, or the agent's own when it attached
     /// none. Resolved per call so a turn that outlives a `session/load` keeps
     /// running on the set it started with.
+    pub(super) fn tools(&self, id: &SessionId, fallback: &Arc<ToolRegistry>) -> Arc<ToolRegistry> {
+        self.sessions
+            .tools(id)
+            .unwrap_or_else(|| Arc::clone(fallback))
+    }
+
+    /// The instruction blocks a session's MCP servers contribute.
+    pub(super) fn sections(&self, id: &SessionId) -> Vec<prompt::Section> {
+        let Some(mcp) = self.sessions.mcp(id) else {
+            return Vec::new();
+        };
+        let body = mcp
+            .instructions
+            .iter()
+            .filter(|server| !server.text.trim().is_empty())
+            .map(|server| format!("## {}\n\n{}", server.server, server.text.trim()))
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        if body.is_empty() {
+            return Vec::new();
+        }
+        vec![prompt::Section::new("MCP servers", body)]
+    }
+}
+
+impl Agent {
+    /// Starts connecting the servers this session was asked to run with.
+    pub(super) fn start_mcp_servers(
+        &self,
+        id: &SessionId,
+        cwd: &Path,
+        servers: &[McpServer],
+    ) -> Result<(), AcpError> {
+        self.runtime.mcp.start(
+            id,
+            cwd,
+            servers,
+            self.tools_for(id),
+            &self.runtime.tool_policy,
+        )
+    }
+
+    /// Attaches servers unless a live session already has them.
+    pub(super) fn attach_mcp_servers_if_needed(
+        &self,
+        id: &SessionId,
+        cwd: &Path,
+        servers: &[McpServer],
+    ) -> Result<(), AcpError> {
+        self.runtime.mcp.attach_if_needed(
+            id,
+            cwd,
+            servers,
+            self.tools_for(id),
+            &self.runtime.tool_policy,
+        )
+    }
+
+    /// Waits for a session's servers before its first turn reads the tools.
+    pub(super) async fn await_mcp_startup(&self, id: &SessionId) {
+        self.runtime.mcp.await_startup(id).await;
+    }
+
+    /// The tools a session runs with.
     pub(super) fn tools_for(&self, id: &SessionId) -> Arc<ToolRegistry> {
-        tools_for(&self.sessions, &self.tools, id)
+        self.runtime.mcp.tools(id, &self.runtime.tools)
     }
-}
-
-/// The tools a session runs with, resolved without holding the agent.
-///
-/// Free for the same reason as [`super::model::resolve_client`]: a wake turn
-/// the job watcher starts needs the session's set without the agent.
-pub(super) fn tools_for(
-    sessions: &SessionManager,
-    fallback: &Arc<ToolRegistry>,
-    id: &SessionId,
-) -> Arc<ToolRegistry> {
-    sessions.tools(id).unwrap_or_else(|| Arc::clone(fallback))
-}
-
-/// The instruction blocks a session's MCP servers contribute.
-pub(super) fn mcp_sections(sessions: &SessionManager, id: &SessionId) -> Vec<prompt::Section> {
-    let Some(mcp) = sessions.mcp(id) else {
-        return Vec::new();
-    };
-    let body = mcp
-        .instructions
-        .iter()
-        .filter(|server| !server.text.trim().is_empty())
-        .map(|server| format!("## {}\n\n{}", server.server, server.text.trim()))
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    if body.is_empty() {
-        return Vec::new();
-    }
-    vec![prompt::Section::new("MCP servers", body)]
 }
 
 /// What one server contributed, or why it contributed nothing.
@@ -471,13 +534,14 @@ mod tests {
         assert_eq!(mcp_phase(&agent, &id).await, McpPhase::Ready);
 
         let tools = agent
+            .runtime
             .sessions
             .tools(&id)
             .expect("the session runs with what its server declared");
         assert!(tools.contains("mcp__docs__echo"));
         assert!(tools.contains("mcp__docs__add"));
         assert!(
-            !agent.tools.contains("mcp__docs__echo"),
+            !agent.runtime.tools.contains("mcp__docs__echo"),
             "the tools belong to the session that asked for them"
         );
     }
@@ -504,10 +568,17 @@ mod tests {
             "session/new waited for the server: {:?}",
             started.elapsed()
         );
-        assert_eq!(agent.sessions.mcp_phase(&id), Some(McpPhase::Connecting));
+        assert_eq!(
+            agent.runtime.sessions.mcp_phase(&id),
+            Some(McpPhase::Connecting)
+        );
 
         assert_eq!(mcp_phase(&agent, &id).await, McpPhase::Ready);
-        let tools = agent.sessions.tools(&id).expect("the tools arrive later");
+        let tools = agent
+            .runtime
+            .sessions
+            .tools(&id)
+            .expect("the tools arrive later");
         assert!(tools.contains("mcp__docs__echo"));
     }
 
@@ -724,9 +795,12 @@ mod tests {
             ),
             "the failure names the server"
         );
-        assert!(agent.sessions.tools(&id).is_none(), "nothing was attached");
         assert!(
-            agent.sessions.get(&id).is_some(),
+            agent.runtime.sessions.tools(&id).is_none(),
+            "nothing was attached"
+        );
+        assert!(
+            agent.runtime.sessions.get(&id).is_some(),
             "the session still runs without the server's tools"
         );
         let listed = result_of(agent.handle(request(SESSION_LIST, json!({}))).await);
@@ -755,7 +829,7 @@ mod tests {
         let id = SessionId::new(reply["sessionId"].as_str().expect("an id").to_owned());
         assert_eq!(mcp_phase(&agent, &id).await, McpPhase::Ready);
 
-        let sections = mcp_sections(&agent.sessions, &id);
+        let sections = agent.runtime.mcp.sections(&id);
 
         assert_eq!(sections.len(), 1, "one block, however many servers spoke");
         assert_eq!(sections[0].title, "MCP servers");
@@ -772,7 +846,7 @@ mod tests {
         let id = new_session(&agent).await;
 
         assert!(
-            mcp_sections(&agent.sessions, &id).is_empty(),
+            agent.runtime.mcp.sections(&id).is_empty(),
             "a heading with no server under it is text read for nothing"
         );
     }
@@ -783,9 +857,9 @@ mod tests {
         initialize(&agent).await;
         let id = new_session(&agent).await;
 
-        assert!(agent.sessions.tools(&id).is_none());
+        assert!(agent.runtime.sessions.tools(&id).is_none());
         assert!(
-            Arc::ptr_eq(&agent.tools_for(&id), &agent.tools),
+            Arc::ptr_eq(&agent.tools_for(&id), &agent.runtime.tools),
             "a session with no servers runs on the set the agent was built with"
         );
     }
@@ -821,7 +895,7 @@ mod tests {
                 .await,
         );
         assert!(
-            agent.sessions.tools(&id).is_none(),
+            agent.runtime.sessions.tools(&id).is_none(),
             "the tools go with the session that had them"
         );
 
@@ -837,6 +911,7 @@ mod tests {
         );
         assert_eq!(mcp_phase(&agent, &id).await, McpPhase::Ready);
         let tools = agent
+            .runtime
             .sessions
             .tools(&id)
             .expect("loading reconnects what the client named");
@@ -890,7 +965,11 @@ mod tests {
         );
         assert_eq!(ended["stopReason"], json!("end_turn"));
 
-        let session = agent.sessions.get(&id).expect("the session is open");
+        let session = agent
+            .runtime
+            .sessions
+            .get(&id)
+            .expect("the session is open");
         let state = session.state();
         let ran = state.history().iter().any(|item| {
             matches!(

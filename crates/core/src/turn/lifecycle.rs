@@ -9,6 +9,7 @@ use crate::tools::ToolRegistry;
 use crate::types::{Event, EventSink, ResponseItem, TurnEndReason, TurnInput};
 
 use super::drive::drive;
+use super::instructions;
 use super::{Journal, TurnError, TurnResult};
 
 /// Runs one turn to completion.
@@ -128,32 +129,14 @@ pub async fn run_turn_with(
     // this turn runs under the same boundary.
     let sandbox = journal.session().sandbox().policy(journal.session().cwd());
 
-    // The sections are chosen here and handed down, rather than rebuilt inside
+    // The instruction is chosen here and handed down, rather than rebuilt inside
     // `drive`, so the instruction recorded and the instruction sent are rendered
     // from one value. Built in both places they would agree only until one of them
     // was changed, and a log holding a different prefix from the one sent is worse
     // than no log at all.
-    //
-    // Skills join the instruction the same way the other blocks do: each
-    // model-visible skill is advertised by name and description, never its body.
-    // Discovered where the session works, so a workspace's `.srud/skills` takes
-    // part from its first turn.
-    let mut blocks = prompt::default_sections();
-    let catalog = crate::skills::render_catalog(&crate::skills::discover(&crate::skills::roots(
-        journal.session().cwd(),
-    )));
-    if !catalog.is_empty() {
-        blocks.push(prompt::Section::new("Skills", catalog));
-    }
-    // Blocks the caller supplied come last: what a session's own configuration
-    // says belongs after what the runtime says for every session.
-    blocks.extend_from_slice(sections);
-
-    // The instruction is settled on the turn that first renders it. It opens every
-    // request, so a prefix that moved would cost the provider's cache on every
-    // request; what later differs is described as a change rather than written
-    // into what the model was sent.
-    let rendered = prompt::render_instructions(&blocks);
+    let instructions = instructions::build(journal.session().cwd(), sections);
+    let blocks = instructions.blocks;
+    let rendered = instructions.rendered;
     // Read before the match: a guard held across the record below would make the
     // turn's future non-`Send`, and the state lock must not span an await anyway.
     let settled = journal.session().state().instruction().map(str::to_owned);

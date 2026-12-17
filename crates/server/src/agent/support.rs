@@ -425,6 +425,7 @@ pub(super) fn home() -> Guard {
 /// Waits for a session's MCP servers to settle, and reports how they ended.
 pub(super) async fn mcp_phase(agent: &Agent, session_id: &SessionId) -> McpPhase {
     agent
+        .runtime
         .sessions
         .wait_for_mcp(session_id, std::time::Duration::from_secs(10))
         .await

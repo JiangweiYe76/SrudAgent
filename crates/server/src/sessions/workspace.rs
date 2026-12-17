@@ -79,7 +79,7 @@ impl SessionManager {
             .lock()
             .expect("session map lock poisoned")
             .values()
-            .any(|tracked| same_directory(tracked.session.cwd(), cwd));
+            .any(|tracked| same_directory(tracked.entry.session.cwd(), cwd));
         if live {
             return true;
         }
