@@ -74,7 +74,10 @@ impl Agent {
             ));
         }
 
-        let tools = self.tools_for(&request.session_id);
+        let tools = self
+            .runtime
+            .mcp
+            .tools(&request.session_id, &self.runtime.tools);
         let sink = DeltaSink {
             hub: &self.runtime.hub,
             session_id: &request.session_id,

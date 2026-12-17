@@ -19,7 +19,7 @@ use srud_protocol::acp::{AcpError, McpServer, SessionId};
 use srud_protocol::error::INVALID_PARAMS;
 use srud_protocol::srud::methods::{McpConnectionState, McpServerStatus, SessionMcpStatus};
 
-use super::{session_not_found, Agent};
+use super::session_not_found;
 use crate::events::EventHub;
 use crate::sessions::{McpInstructions, McpPhase, McpSession, SessionManager};
 
@@ -191,50 +191,6 @@ impl McpService {
             return Vec::new();
         }
         vec![prompt::Section::new("MCP servers", body)]
-    }
-}
-
-impl Agent {
-    /// Starts connecting the servers this session was asked to run with.
-    pub(super) fn start_mcp_servers(
-        &self,
-        id: &SessionId,
-        cwd: &Path,
-        servers: &[McpServer],
-    ) -> Result<(), AcpError> {
-        self.runtime.mcp.start(
-            id,
-            cwd,
-            servers,
-            self.tools_for(id),
-            &self.runtime.tool_policy,
-        )
-    }
-
-    /// Attaches servers unless a live session already has them.
-    pub(super) fn attach_mcp_servers_if_needed(
-        &self,
-        id: &SessionId,
-        cwd: &Path,
-        servers: &[McpServer],
-    ) -> Result<(), AcpError> {
-        self.runtime.mcp.attach_if_needed(
-            id,
-            cwd,
-            servers,
-            self.tools_for(id),
-            &self.runtime.tool_policy,
-        )
-    }
-
-    /// Waits for a session's servers before its first turn reads the tools.
-    pub(super) async fn await_mcp_startup(&self, id: &SessionId) {
-        self.runtime.mcp.await_startup(id).await;
-    }
-
-    /// The tools a session runs with.
-    pub(super) fn tools_for(&self, id: &SessionId) -> Arc<ToolRegistry> {
-        self.runtime.mcp.tools(id, &self.runtime.tools)
     }
 }
 
@@ -859,7 +815,10 @@ mod tests {
 
         assert!(agent.runtime.sessions.tools(&id).is_none());
         assert!(
-            Arc::ptr_eq(&agent.tools_for(&id), &agent.runtime.tools),
+            Arc::ptr_eq(
+                &agent.runtime.mcp.tools(&id, &agent.runtime.tools),
+                &agent.runtime.tools,
+            ),
             "a session with no servers runs on the set the agent was built with"
         );
     }

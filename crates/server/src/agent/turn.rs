@@ -31,7 +31,7 @@ impl Agent {
         }
 
         let request: PromptRequest = parse_params(params)?;
-        let turn = self.turn_run(&request.session_id)?;
+        let turn = self.runtime.turn_run(&request.session_id)?;
         let parts = prompt_parts(&request.prompt)?;
         let turn = turn.bind()?;
 
@@ -41,7 +41,7 @@ impl Agent {
         // The first turn waits for servers that are still connecting, so the
         // tool list it sends is the one the session was opened with. Bounded:
         // a slow server cannot hold the conversation.
-        self.await_mcp_startup(&request.session_id).await;
+        self.runtime.mcp.await_startup(&request.session_id).await;
 
         let result = turn
             .run(TurnRequest {
@@ -124,7 +124,7 @@ impl Agent {
         }
 
         let request: RegenerateRequest = parse_params(params)?;
-        let turn = self.turn_run(&request.session_id)?;
+        let turn = self.runtime.turn_run(&request.session_id)?;
         let opened = turn.session().last_prompt().ok_or_else(|| {
             AcpError::new(
                 INVALID_PARAMS,

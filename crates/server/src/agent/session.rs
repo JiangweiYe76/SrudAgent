@@ -73,7 +73,14 @@ impl Agent {
             self.runtime.sessions.remove(&session_id).await;
             return Err(err);
         }
-        if let Err(err) = self.start_mcp_servers(&session_id, &cwd, &request.mcp_servers) {
+        let tools = self.runtime.mcp.tools(&session_id, &self.runtime.tools);
+        if let Err(err) = self.runtime.mcp.start(
+            &session_id,
+            &cwd,
+            &request.mcp_servers,
+            tools,
+            &self.runtime.tool_policy,
+        ) {
             self.runtime.sessions.remove(&session_id).await;
             return Err(err);
         }
