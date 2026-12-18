@@ -429,7 +429,7 @@ describe('sessionStore live path', () => {
   it('init handshakes and opens a local draft without backend work', async () => {
     const { useSessionStore, active, calls } = await boot();
     const s = useSessionStore.getState();
-    expect(s.initError).toBeNull();
+    expect(s.startupError).toBeNull();
     expect(s.sessions).toHaveLength(1);
     expect(active().backendId).toBeNull();
     expect(active().turns).toEqual([]);
@@ -1066,7 +1066,7 @@ describe('sessionStore live path', () => {
     });
     // Steered into the running turn, not sent as a turn of its own.
     expect(promptsSoFar()).toBe(1);
-    expect(useSessionStore.getState().initError).toBeNull();
+    expect(useSessionStore.getState().startupError).toBeNull();
     prompt.resolve({ stopReason: 'end_turn' });
     await vi.waitFor(() => {
       expect(active().turns[0].endReason).toBe('completed');
@@ -1098,7 +1098,7 @@ describe('sessionStore live path', () => {
     // user can still see it — a refusal is not a silent drop.
     expect(active().followups).toEqual(['second']);
     expect(promptsSoFar()).toBe(1);
-    expect(useSessionStore.getState().initError).toBeNull();
+    expect(useSessionStore.getState().startupError).toBeNull();
   });
 
   it('a draft ignores backend updates until it materializes', async () => {
@@ -1424,7 +1424,7 @@ describe('sessionStore live path', () => {
     // transcript: the conversation is fine.
     expect(useSessionStore.getState().sessions).toHaveLength(1);
     expect(useSessionStore.getState().deletingIds).toEqual([]);
-    expect(useSessionStore.getState().initError).toBeNull();
+    expect(useSessionStore.getState().startupError).toBeNull();
     expect(mocks.toast.success).not.toHaveBeenCalled();
   });
 
@@ -1447,7 +1447,7 @@ describe('sessionStore live path', () => {
         'Could not change this setting.',
       );
     });
-    expect(useSessionStore.getState().initError).toBeNull();
+    expect(useSessionStore.getState().startupError).toBeNull();
 
     mocks.toast.error.mockClear();
     useSessionStore.getState().setSandboxMode('full-access');
@@ -1456,7 +1456,7 @@ describe('sessionStore live path', () => {
         'Could not change this setting.',
       );
     });
-    expect(useSessionStore.getState().initError).toBeNull();
+    expect(useSessionStore.getState().startupError).toBeNull();
   });
 
   it('says a delete is under way until the agent agrees', async () => {
@@ -1921,7 +1921,7 @@ describe('sessionStore live path', () => {
     await vi.waitFor(() => {
       expect(active().turns[0].endReason).toBe('error');
       expect(active().turns[0].error?.message).toBe('boom');
-      expect(useSessionStore.getState().initError).toBeNull();
+      expect(useSessionStore.getState().startupError).toBeNull();
     });
   });
 
@@ -1940,7 +1940,7 @@ describe('sessionStore live path', () => {
         code: -32603,
         message: 'the turn ended with an internal error',
       });
-      expect(useSessionStore.getState().initError).toBeNull();
+      expect(useSessionStore.getState().startupError).toBeNull();
     });
   });
 
@@ -1959,7 +1959,7 @@ describe('sessionStore live path', () => {
     });
   });
 
-  it('surfaces handshake failure as initError without a session', async () => {
+  it('surfaces handshake failure as a startup error without a session', async () => {
     vi.resetModules();
     mocks.invoke = async () => {
       throw new Error('-32603: initialize refused');
@@ -1967,9 +1967,9 @@ describe('sessionStore live path', () => {
     const { useSessionStore } = await import('./sessionStore');
     await useSessionStore.getState().init();
     expect(useSessionStore.getState().sessions).toEqual([]);
-    expect(useSessionStore.getState().initError).toContain(
-      'initialize refused',
-    );
+    const { startupError } = useSessionStore.getState();
+    expect(startupError?.source).toBe('startup');
+    expect(startupError?.message).toContain('initialize refused');
   });
 
   it('takes the turn id the agent names, so a turn is found by its updates', async () => {
@@ -2472,7 +2472,7 @@ describe('sessionStore listing path', () => {
     await vi.waitFor(() => {
       expect(active().backendId).toBeNull();
     });
-    expect(useSessionStore.getState().initError).toBeNull();
+    expect(useSessionStore.getState().startupError).toBeNull();
   });
 
   it('keeps a listed session and says so when loading it fails', async () => {
@@ -2484,10 +2484,12 @@ describe('sessionStore listing path', () => {
     });
 
     await vi.waitFor(() => {
-      expect(useSessionStore.getState().initError).toContain(
-        'cannot load the session',
-      );
+      expect(
+        useSessionStore.getState().sessions[0]?.loadError?.message,
+      ).toContain('cannot load the session');
     });
+    // The failure belongs to the conversation, so the app itself stays usable.
+    expect(useSessionStore.getState().startupError).toBeNull();
     expect(
       useSessionStore
         .getState()
@@ -3649,7 +3651,7 @@ describe('sessionStore regenerate', () => {
         'Could not re-answer this turn.',
       );
     });
-    expect(useSessionStore.getState().initError).toBeNull();
+    expect(useSessionStore.getState().startupError).toBeNull();
 
     // A refusal comes before the agent has recorded anything, so the answer it
     // was asked to replace is still the agent's latest turn. The turn on screen

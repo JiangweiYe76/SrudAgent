@@ -7,8 +7,9 @@ import {
   type LoadedTurnEnd,
 } from '../acp';
 import { saveDrafts } from '../drafts';
+import { toErrorReport } from '../errors';
 import { useProviderStore } from '../providers';
-import type { TurnEndReason, TurnError } from '../types';
+import type { ErrorReport, TurnEndReason, TurnError } from '../types';
 
 import { useSessionStore } from '../sessionStore';
 import { applyCompactionTo } from './compaction';
@@ -75,6 +76,18 @@ export function applyTurnEnded(params: Json) {
   );
 }
 
+// Records why one conversation would not open. It stays with that conversation
+// rather than on the app: the handshake went through and the rest of the list
+// still opens, so a field that says the app could not start would be describing
+// something that did not happen.
+function setLoadError(localId: string, error: ErrorReport) {
+  useSessionStore.setState((s) => ({
+    sessions: s.sessions.map((sess) =>
+      sess.id === localId ? { ...sess, loadError: error } : sess,
+    ),
+  }));
+}
+
 // Starts a `session/load` for one session and folds its answer in.
 //
 // `repairing` separates a repair from opening a session: a fresh open starts the
@@ -88,11 +101,14 @@ export function startLoad(localId: string, repairing: boolean) {
   if (isReplaying(backendId)) return;
   // Marked before the request rather than after it answers: a second click while
   // the first load is still in flight must not ask for the same conversation
-  // again, and waiting for the reply would leave that window open.
-  if (!session.loaded) {
+  // again, and waiting for the reply would leave that window open. A failure on
+  // screen answers to the attempt before this one, so asking again retires it.
+  if (!session.loaded || session.loadError) {
     useSessionStore.setState((s) => ({
       sessions: s.sessions.map((sess) =>
-        sess.id === localId ? { ...sess, loaded: true } : sess,
+        sess.id === localId
+          ? { ...sess, loaded: true, loadError: undefined }
+          : sess,
       ),
     }));
   }
@@ -140,7 +156,7 @@ export function startLoad(localId: string, repairing: boolean) {
       // sidebar is one row shorter rather than one wrong.
       const gone = err instanceof RpcFailure && err.code === SESSION_NOT_FOUND;
       if (!gone) {
-        useSessionStore.setState({ initError: String(err) });
+        setLoadError(localId, toErrorReport(err, 'session-load'));
         return;
       }
       removeSession(localId);

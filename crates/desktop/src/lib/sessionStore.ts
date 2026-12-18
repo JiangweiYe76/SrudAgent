@@ -1,7 +1,8 @@
 import { create } from 'zustand';
 import { toast } from 'sonner';
-import type { Attachment, Session, Turn } from './types';
+import type { Attachment, ErrorReport, Session, Turn } from './types';
 import { DEFAULT_SANDBOX_MODE } from './types';
+import { toErrorReport } from './errors';
 import { t } from './i18n';
 import { saveDrafts } from './drafts';
 import {
@@ -95,8 +96,10 @@ export { flushPendingReplayUpdates } from './session/replay';
 export interface SessionState {
   sessions: Session[];
   activeId: string;
-  // Set when the backend handshake or a request fails; shown by the UI.
-  initError: string | null;
+  // Set when the app could not get far enough to use: the handshake failed, or
+  // the list of sessions did not arrive. A conversation that would not open is
+  // reported on that conversation instead, not here.
+  startupError: ErrorReport | null;
   // Loads in flight. Counted rather than flagged: a session that cannot be loaded
   // hands the view to its neighbour, so a second load can start before the first
   // has finished failing, and one flag cleared by the first to settle would open
@@ -166,7 +169,7 @@ let starting: Promise<void> | null = null;
 export const useSessionStore = create<SessionState>((set, get) => ({
   sessions: [],
   activeId: '',
-  initError: null,
+  startupError: null,
   reopeningCount: 0,
   deletingIds: [],
   unreadIds: [],
@@ -185,8 +188,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         import.meta.env.MODE !== 'test'
       ) {
         const { mockSessions } = await import('./mockSessions');
-        const { sessions, activeId } = mockSessions();
-        set({ sessions, activeId, initError: null });
+        const { sessions, activeId, startupError } = mockSessions();
+        // The preview states a failed start in its data, so the startup surface
+        // can be seen without one being provoked.
+        set({ sessions, activeId, startupError: startupError ?? null });
         return;
       }
 
@@ -258,16 +263,16 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         // not sit in storage.
         saveDrafts(drafts);
         if (sessions.length > 0) {
-          set({ sessions, drafts, initError: null });
+          set({ sessions, drafts, startupError: null });
           get().select(sessions[0].id);
           return;
         }
         // Nothing to go back to, so a draft to type into: with no session at all
         // there is nowhere to put what the user is about to say.
         const draft = freshSession();
-        set({ sessions: [draft], activeId: draft.id, initError: null });
+        set({ sessions: [draft], activeId: draft.id, startupError: null });
       } catch (err) {
-        set({ initError: String(err) });
+        set({ startupError: toErrorReport(err, 'startup') });
         // A start that failed is not remembered, so asking again is an attempt
         // rather than a replay of the refusal.
         starting = null;

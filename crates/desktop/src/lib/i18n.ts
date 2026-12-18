@@ -124,6 +124,14 @@ const en = {
   'turn.error.code': 'Code',
   'turn.error.message': 'Message',
 
+  'error.startupFailed': 'The agent could not start',
+  'error.sessionLoad': 'Could not open this conversation',
+  'error.retry': 'Retry',
+  'error.details': 'Details',
+  'error.detailsTitle': 'Error details',
+  'error.code': 'Code',
+  'error.message': 'Message',
+
   'msg.copy': 'Copy',
   'msg.copied': 'Copied',
   'msg.actions': 'Message actions',

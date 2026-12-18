@@ -2,6 +2,7 @@
 // the error notice and the transcript limits can be seen without a backend;
 // only the mock dev commands load them.
 import type {
+  ErrorReport,
   McpStatus,
   ModelOptions,
   Session,
@@ -11,6 +12,14 @@ import type {
   TurnError,
 } from './types';
 import { DEFAULT_SANDBOX_MODE } from './types';
+
+// What a start that never got an answer reports. The mock states the failure
+// instead of provoking it: the startup surface is what a preview is for, not
+// the failure that produces it.
+const STARTUP_FAILURE: ErrorReport = {
+  source: 'startup',
+  message: 'the agent did not answer the initialize request',
+};
 
 const NOW = Date.now();
 const MINUTE = 60_000;
@@ -149,8 +158,28 @@ function session(
   };
 }
 
-export function mockSessions(): { sessions: Session[]; activeId: string } {
+export function mockSessions(): {
+  sessions: Session[];
+  activeId: string;
+  // A start that never happened, which is what the startup surface reads. A real
+  // failed start leaves no sessions to show; the preview keeps its own, so the
+  // rest of the app can be looked at in the same run.
+  startupError?: ErrorReport;
+} {
   const base = NOW - 20 * MINUTE;
+  // A conversation the agent lists but will not hand over: the row is there, the
+  // history never arrives. Its reason is what the session's own surface reads,
+  // in the same frame as the start failure.
+  const unreadable: Session = {
+    ...session('Unreadable log', [], 2),
+    backendId: 'backend-mock-unreadable',
+    loadError: {
+      source: 'session-load',
+      code: -32603,
+      message: 'cannot load the session: the session log has no session record',
+    },
+  };
+
   // Shows the MCP indicator under the composer: both servers failed, so the
   // session stays usable without their tools.
   const mcpFailure = session(
@@ -452,11 +481,16 @@ export function mockSessions(): { sessions: Session[]; activeId: string } {
   );
 
   const sessions = [
+    unreadable,
     mcpFailure,
     providerErrors,
     replayStates,
     longContent,
     normal,
   ];
-  return { sessions, activeId: sessions[0].id };
+  return {
+    sessions,
+    activeId: sessions[0].id,
+    startupError: STARTUP_FAILURE,
+  };
 }
