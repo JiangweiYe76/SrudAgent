@@ -125,14 +125,14 @@ impl Agent {
     /// change between two turns of one session, and a turn has to run on
     /// whichever model was chosen when it started.
     pub(super) fn client_for(&self, id: &SessionId) -> Result<Arc<dyn ModelClient>, AcpError> {
-        let profile = self.sessions.profile(id, &self.tool_policy);
+        let profile = self.runtime.sessions.profile(id, &self.runtime.tool_policy);
         let reference = profile
             .as_ref()
             .and_then(|profile| profile.model.as_deref());
-        let thinking = self.sessions.thinking(id);
+        let thinking = self.runtime.sessions.thinking(id);
         resolve_client(
-            self.model.as_ref(),
-            self.providers.as_ref(),
+            self.runtime.model.as_ref(),
+            self.runtime.providers.as_ref(),
             reference,
             thinking.as_deref(),
         )
@@ -144,7 +144,7 @@ impl Agent {
     /// model, the model is no longer configured, or no window was set for it —
     /// in each case usage reports simply go unshown rather than guessed at.
     pub(super) fn context_size_for(&self, id: &SessionId) -> Option<u64> {
-        context_size(self.providers.as_ref(), &self.sessions, id)
+        context_size(self.runtime.providers.as_ref(), &self.runtime.sessions, id)
     }
 
     /// The model selector, as this session should be offered it.
@@ -153,10 +153,10 @@ impl Agent {
     /// client has nothing to choose between, and offering an empty selector
     /// would claim it had.
     pub(super) fn config_options(&self, id: &SessionId) -> Option<Vec<SessionConfigOption>> {
-        let providers = self.providers.as_ref()?;
+        let providers = self.runtime.providers.as_ref()?;
         providers.store.session_config_options(
-            self.sessions.model(id).as_deref(),
-            self.sessions.thinking(id).as_deref(),
+            self.runtime.sessions.model(id).as_deref(),
+            self.runtime.sessions.thinking(id).as_deref(),
         )
     }
 
@@ -171,7 +171,7 @@ impl Agent {
         params: Value,
     ) -> Result<SetSessionConfigOptionResponse, AcpError> {
         let request: SetSessionConfigOptionRequest = parse_params(params)?;
-        let Some(providers) = &self.providers else {
+        let Some(providers) = &self.runtime.providers else {
             return Err(AcpError::new(
                 METHOD_NOT_FOUND,
                 "this agent's model is not configurable",
@@ -197,6 +197,7 @@ impl Agent {
                     .map_err(|err| AcpError::new(INVALID_PARAMS, err.to_string()))?;
 
                 match self
+                    .runtime
                     .sessions
                     .set_model(&request.session_id, Some(reference))
                     .await
@@ -229,12 +230,16 @@ impl Agent {
                     .parse::<srud_protocol::srud::methods::ThinkingLevel>()
                     .map_err(|err| AcpError::new(INVALID_PARAMS, err))?;
 
-                let reference = self.sessions.model(&request.session_id).ok_or_else(|| {
-                    AcpError::new(
-                        INVALID_PARAMS,
-                        "this session has no model yet; choose one first",
-                    )
-                })?;
+                let reference = self
+                    .runtime
+                    .sessions
+                    .model(&request.session_id)
+                    .ok_or_else(|| {
+                        AcpError::new(
+                            INVALID_PARAMS,
+                            "this session has no model yet; choose one first",
+                        )
+                    })?;
                 let (_, model) = providers
                     .store
                     .resolve(&reference)
@@ -254,6 +259,7 @@ impl Agent {
                 }
 
                 match self
+                    .runtime
                     .sessions
                     .set_thinking(&request.session_id, Some(level.as_str().to_owned()))
                     .await
@@ -303,14 +309,14 @@ impl Agent {
         if model.thinking.is_none() {
             return Ok(());
         }
-        let current = self.sessions.thinking(id);
+        let current = self.runtime.sessions.thinking(id);
         let next = model
             .thinking_level(current.as_deref())
             .map(|level| level.as_str().to_owned());
         if current == next {
             return Ok(());
         }
-        match self.sessions.set_thinking(id, next).await {
+        match self.runtime.sessions.set_thinking(id, next).await {
             Ok(true) => Ok(()),
             Ok(false) => Err(session_not_found(id)),
             Err(err) => Err(AcpError::new(
@@ -344,7 +350,7 @@ impl Agent {
     /// following `session/update` sees a model switched by another client
     /// without having asked.
     fn broadcast_config_options(&self, session_id: &SessionId, options: Vec<SessionConfigOption>) {
-        self.hub.send(Notification {
+        self.runtime.hub.send(Notification {
             method: CLIENT_METHOD_NAMES.session_update.into(),
             params: Some(SessionNotification::new(
                 session_id.clone(),

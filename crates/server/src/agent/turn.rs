@@ -25,13 +25,13 @@ impl Agent {
     pub(super) async fn handle_prompt(&self, params: Value) -> Result<PromptResponse, AcpError> {
         // Held for the whole turn, so `shutdown`'s probe succeeds only once the
         // turn has settled.
-        let _running = self.prompt_gate.read().await;
-        if self.shutting_down.load(Ordering::Acquire) {
+        let _running = self.runtime.prompt_gate.read().await;
+        if self.runtime.shutting_down.load(Ordering::Acquire) {
             return Err(AcpError::new(INTERNAL_ERROR, "the agent is shutting down"));
         }
 
         let request: PromptRequest = parse_params(params)?;
-        let turn = self.turn_run(&request.session_id)?;
+        let turn = self.runtime.turn_run(&request.session_id)?;
         let parts = prompt_parts(&request.prompt)?;
         let turn = turn.bind()?;
 
@@ -41,7 +41,7 @@ impl Agent {
         // The first turn waits for servers that are still connecting, so the
         // tool list it sends is the one the session was opened with. Bounded:
         // a slow server cannot hold the conversation.
-        self.await_mcp_startup(&request.session_id).await;
+        self.runtime.mcp.await_startup(&request.session_id).await;
 
         let result = turn
             .run(TurnRequest {
@@ -87,12 +87,13 @@ impl Agent {
         // `shutdown` re-signals while it drains.
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         while self
+            .runtime
             .active_sinks
             .lock()
             .expect("active sinks lock poisoned")
             .contains_key(session_id)
         {
-            if let Some(session) = self.sessions.get(session_id) {
+            if let Some(session) = self.runtime.sessions.get(session_id) {
                 session.interrupt();
             }
             if tokio::time::Instant::now() >= deadline {
@@ -118,12 +119,12 @@ impl Agent {
         &self,
         params: Value,
     ) -> Result<RegenerateResponse, AcpError> {
-        if self.shutting_down.load(Ordering::Acquire) {
+        if self.runtime.shutting_down.load(Ordering::Acquire) {
             return Err(AcpError::new(INTERNAL_ERROR, "the agent is shutting down"));
         }
 
         let request: RegenerateRequest = parse_params(params)?;
-        let turn = self.turn_run(&request.session_id)?;
+        let turn = self.runtime.turn_run(&request.session_id)?;
         let opened = turn.session().last_prompt().ok_or_else(|| {
             AcpError::new(
                 INVALID_PARAMS,
@@ -147,7 +148,7 @@ impl Agent {
 
         // The replacement is a turn, so it holds the gate `shutdown` waits on for
         // the whole of its run.
-        let _running = self.prompt_gate.read().await;
+        let _running = self.runtime.prompt_gate.read().await;
 
         // Only the latest turn can be taken back: an older one has turns written
         // after it, and cutting history at its answer would take them with it.
@@ -207,12 +208,13 @@ impl Agent {
     }
 
     pub(super) async fn handle_steer(&self, params: Value) -> Result<SteerResponse, AcpError> {
-        if self.shutting_down.load(Ordering::Acquire) {
+        if self.runtime.shutting_down.load(Ordering::Acquire) {
             return Err(AcpError::new(INTERNAL_ERROR, "the agent is shutting down"));
         }
 
         let request: SteerRequest = parse_params(params)?;
         let session = self
+            .runtime
             .sessions
             .get(&request.session_id)
             .ok_or_else(|| session_not_found(&request.session_id))?;
@@ -231,6 +233,7 @@ impl Agent {
         }
         // Announce the injected message the way a normal prompt does.
         if let Some(sink) = self
+            .runtime
             .active_sinks
             .lock()
             .expect("active sinks lock poisoned")
@@ -430,7 +433,11 @@ mod tests {
         }]));
         initialize(&agent).await;
         let session_id = new_session(&agent).await;
-        let session = agent.sessions.get(&session_id).expect("the session");
+        let session = agent
+            .runtime
+            .sessions
+            .get(&session_id)
+            .expect("the session");
         let job = session.jobs().start(JobKind::Shell, "sleep 60");
 
         let jobs = session.jobs().clone();
@@ -474,6 +481,7 @@ mod tests {
 
         for _ in 0..100 {
             if agent
+                .runtime
                 .sessions
                 .get(&session_id)
                 .is_some_and(|session| session.is_busy())
@@ -484,6 +492,7 @@ mod tests {
         }
         assert!(
             agent
+                .runtime
                 .sessions
                 .get(&session_id)
                 .is_some_and(|session| session.is_busy()),
@@ -679,6 +688,7 @@ mod tests {
         // The conversation ends with the answer, once: the failed attempt added
         // nothing to it.
         let session = agent
+            .runtime
             .sessions
             .get(&session_id)
             .expect("the session is live");

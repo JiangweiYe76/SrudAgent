@@ -5,7 +5,7 @@
 //! settles, so the model learns of the completion as soon as the work ends
 //! instead of waiting for the next thing the user says.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use serde_json::json;
@@ -14,15 +14,13 @@ use srud_core::types::{TurnEndReason, TurnInput};
 use srud_protocol::acp::SessionId;
 use srud_protocol::srud::TURN_ENDED;
 
-use super::runtime::{TurnRequest, TurnRuntime};
+use super::runtime::{Runtime, TurnRequest};
 
 /// The agent state a wake turn runs with, cloned out of the agent so the job
 /// watcher task can start a turn without holding the agent itself.
 #[derive(Clone)]
 pub(super) struct Wake {
-    pub(super) runtime: TurnRuntime,
-    pub(super) prompt_gate: Arc<tokio::sync::RwLock<()>>,
-    pub(super) shutting_down: Arc<AtomicBool>,
+    pub(super) runtime: Runtime,
     pub(super) session_id: SessionId,
 }
 
@@ -40,7 +38,7 @@ impl Wake {
 
             // Shared with prompts, so shutdown waits for this turn like any
             // other and a compaction cannot rewrite the history underneath it.
-            let _running = self.prompt_gate.read().await;
+            let _running = self.runtime.prompt_gate.read().await;
 
             // A prompt may have claimed the session while this waited for the
             // gate. Its turn drains the notice at its next step.
@@ -84,7 +82,7 @@ impl Wake {
 
     /// Whether the session is idle with a completion waiting for the model.
     fn idle_with_notices(&self) -> bool {
-        if self.shutting_down.load(Ordering::Acquire) {
+        if self.runtime.shutting_down.load(Ordering::Acquire) {
             return false;
         }
         let Some(session) = self.runtime.sessions.get(&self.session_id) else {

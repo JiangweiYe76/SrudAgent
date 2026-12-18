@@ -1,14 +1,22 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
-import { applyTheme, useThemeStore } from './lib/theme';
-import { applyZoom, useZoomStore } from './lib/zoom';
+import { applyTheme, hydrateTheme, useThemeStore } from './lib/theme';
+import { applyZoom, hydrateZoom, useZoomStore } from './lib/zoom';
+import { hydrateShortcuts } from './lib/shortcuts';
+import { loadSettings } from './lib/settings';
 
 // Read from the stores here rather than left to a render: the window has to be at
 // its stored size on the first paint, or it is drawn at the old one and then jumps.
-// The theme applies synchronously; the zoom is a call into the webview, so it is
-// awaited here for the same reason — a render that starts first would be drawn at
-// the wrong scale and then jump once the answer came back.
+// The settings file is read first for the same reason, and the theme applies
+// synchronously; the zoom is a call into the webview, so it is awaited here too —
+// a render that starts first would be drawn at the wrong scale and then jump once
+// the answer came back.
+const settings = await loadSettings();
+hydrateTheme(settings.appearance.theme);
+hydrateZoom(settings.appearance.zoom);
+hydrateShortcuts(settings.shortcuts);
+
 applyTheme(useThemeStore.getState().mode);
 await applyZoom(useZoomStore.getState().level);
 

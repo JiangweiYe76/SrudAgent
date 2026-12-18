@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { t } from './i18n';
+import { saveShortcuts } from './settings';
 
 // A binding is written as `+`-joined modifier names followed by one key, all
 // lower-cased: `mod+shift+n`. `mod` is Ctrl everywhere except macOS, where it is
@@ -170,35 +171,22 @@ export function actionForEvent(
   );
 }
 
-const STORAGE_KEY = 'srud.shortcuts';
-
-function readStoredBindings(): Record<ShortcutId, string> {
+/** Reads bindings from the settings file, keeping only the ones that still parse. */
+export function hydrateShortcuts(stored: Record<string, string>): void {
   const bindings = { ...DEFAULT_BINDINGS };
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return bindings;
-    const stored = JSON.parse(raw) as Record<string, unknown>;
-    for (const action of SHORTCUT_ACTIONS) {
-      const value = stored[action.id];
-      // Kept only if it still reads as a binding: an entry hand-edited into
-      // nonsense would otherwise leave the action with no way to reach it.
-      if (typeof value === 'string' && canonicalBinding(value)) {
-        bindings[action.id] = canonicalBinding(value) as string;
-      }
+  for (const action of SHORTCUT_ACTIONS) {
+    const value = stored[action.id];
+    // Kept only if it still reads as a binding: an entry hand-edited into
+    // nonsense would otherwise leave the action with no way to reach it.
+    if (typeof value === 'string' && canonicalBinding(value)) {
+      bindings[action.id] = canonicalBinding(value) as string;
     }
-  } catch {
-    // Storage can be full, disabled, or hold something else entirely; defaults
-    // are the right answer in every one of those cases.
   }
-  return bindings;
+  useShortcutStore.setState({ bindings });
 }
 
 function persist(bindings: Record<ShortcutId, string>): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(bindings));
-  } catch {
-    // A refused write costs the binding at the next launch, not this one.
-  }
+  void saveShortcuts(bindings);
 }
 
 interface ShortcutState {
@@ -214,7 +202,7 @@ interface ShortcutState {
 }
 
 export const useShortcutStore = create<ShortcutState>((set, get) => ({
-  bindings: readStoredBindings(),
+  bindings: { ...DEFAULT_BINDINGS },
   recording: null,
   beginRecording: (id) => set({ recording: id }),
   endRecording: () => set({ recording: null }),

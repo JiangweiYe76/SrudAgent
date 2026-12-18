@@ -35,12 +35,22 @@ impl Agent {
         let request: ResumeSessionRequest = parse_params(params)?;
         let loaded = self.restore(&request.session_id, &request.cwd).await?;
         if let Err(err) = self.prepare_session_tools(&request.session_id, request.meta.as_ref()) {
-            self.sessions.forget(&request.session_id);
+            self.runtime.sessions.forget(&request.session_id);
             return Err(err);
         }
         // The servers the session was created with: ACP carries them again on
         // resume, because a log holds no record of what was spawned.
-        self.attach_mcp_servers_if_needed(&request.session_id, &loaded.cwd, &request.mcp_servers)?;
+        let tools = self
+            .runtime
+            .mcp
+            .tools(&request.session_id, &self.runtime.tools);
+        self.runtime.mcp.attach_if_needed(
+            &request.session_id,
+            &loaded.cwd,
+            &request.mcp_servers,
+            tools,
+            &self.runtime.tool_policy,
+        )?;
         self.watch_jobs(&request.session_id);
         // No replay: a client asking to resume is saying it already has the
         // conversation.
@@ -59,10 +69,20 @@ impl Agent {
         let request: LoadSessionRequest = parse_params(params)?;
         let loaded = self.restore(&request.session_id, &request.cwd).await?;
         if let Err(err) = self.prepare_session_tools(&request.session_id, request.meta.as_ref()) {
-            self.sessions.forget(&request.session_id);
+            self.runtime.sessions.forget(&request.session_id);
             return Err(err);
         }
-        self.attach_mcp_servers_if_needed(&request.session_id, &loaded.cwd, &request.mcp_servers)?;
+        let tools = self
+            .runtime
+            .mcp
+            .tools(&request.session_id, &self.runtime.tools);
+        self.runtime.mcp.attach_if_needed(
+            &request.session_id,
+            &loaded.cwd,
+            &request.mcp_servers,
+            tools,
+            &self.runtime.tool_policy,
+        )?;
         self.watch_jobs(&request.session_id);
 
         // Replayed before the response, because ACP requires the client to have
@@ -87,7 +107,7 @@ impl Agent {
                 &mut diffs,
                 &timings,
             ) {
-                if let Some(params) = self.hub.send_replayed(notification) {
+                if let Some(params) = self.runtime.hub.send_replayed(notification) {
                     last_seq = params
                         .meta
                         .as_ref()
@@ -139,7 +159,11 @@ impl Agent {
         id: &SessionId,
         cwd: &std::path::Path,
     ) -> Result<srud_core::session_store::Loaded, AcpError> {
-        self.sessions.restore(id, cwd).await.map_err(restore_failed)
+        self.runtime
+            .sessions
+            .restore(id, cwd)
+            .await
+            .map_err(restore_failed)
     }
 }
 
@@ -249,6 +273,7 @@ mod tests {
         );
 
         let session = second
+            .runtime
             .sessions
             .get(&session_id)
             .expect("the session is live");
@@ -297,7 +322,10 @@ mod tests {
         );
 
         assert!(conversation(&mut rx).is_empty(), "nothing is replayed");
-        assert!(second.sessions.get(&session_id).is_some(), "and it is live");
+        assert!(
+            second.runtime.sessions.get(&session_id).is_some(),
+            "and it is live"
+        );
     }
 
     #[tokio::test]

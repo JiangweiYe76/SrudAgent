@@ -25,6 +25,7 @@ use crate::session_log::RecordError;
 use crate::types::{TurnEndReason, TurnId};
 
 mod drive;
+mod instructions;
 mod journal;
 mod lifecycle;
 mod step;

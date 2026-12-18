@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
+import { saveAppearance } from './settings';
 
 // Window zoom rather than a text size setting, because the app's font sizes are a
 // mix: Tailwind's rem-based scale on one side, pixels picked a step at a time in
@@ -9,24 +10,14 @@ import { getCurrentWebview } from '@tauri-apps/api/webview';
 //
 // The scale is the webview's, not CSS's. A CSS `zoom` multiplies the offset of
 // everything positioned inside it, so a trigger's rect gets measured in the scaled
-// space, the `translate` worked out from it gets scaled again on the way out, and a
-// dropdown lands further from its trigger the higher the zoom goes — measured 80 px
+// space, the `translate` worked out from it gets scaled again on the way out, and
+// a dropdown lands further from its trigger the higher the zoom goes — measured 80 px
 // adrift at 125% and 520 px at 200%. The webview zooms the rendered page instead,
 // which leaves one coordinate space for the measurement and the positioning.
 
 export const ZOOM_LEVELS = [0.8, 1, 1.25, 1.5, 2] as const;
 
 export type ZoomLevel = (typeof ZOOM_LEVELS)[number];
-
-const STORAGE_KEY = 'srud.zoom';
-
-function readStoredLevel(): ZoomLevel {
-  const raw = Number(localStorage.getItem(STORAGE_KEY));
-  // Matched against the offered list rather than range-checked: a level between
-  // two offered ones has no button to show as chosen, which would put the
-  // settings in a state they cannot represent.
-  return ZOOM_LEVELS.find((level) => level === raw) ?? 1;
-}
 
 interface ZoomState {
   level: ZoomLevel;
@@ -41,18 +32,31 @@ interface ZoomState {
 let requested = 0;
 
 export const useZoomStore = create<ZoomState>((set) => ({
-  level: readStoredLevel(),
+  level: 1,
   // The webview is told before the level is recorded, so a button cannot show as
-  // chosen a level the window is not at yet — one showing 150% while the window is
-  // still at 100% reads as the click having done nothing.
+  // chosen a level the window is not at yet — one showing 150% while the window
+  // is still at 100% reads as the click having done nothing. The file is written
+  // after the store, so a refused write costs the level at the next launch
+  // rather than the click that just happened.
   setLevel: async (level) => {
     const mine = ++requested;
     await applyZoom(level);
     if (mine !== requested) return;
-    localStorage.setItem(STORAGE_KEY, String(level));
     set({ level });
+    await saveAppearance({ zoom: level });
   },
 }));
+
+/**
+ * Adopts the level the settings file held, before the first render.
+ *
+ * A level between two offered ones has no button to show as chosen, which would
+ * put the settings in a state they cannot represent, so it falls back to 100%.
+ */
+export function hydrateZoom(level: number): void {
+  const offered = ZOOM_LEVELS.find((option) => option === level) ?? 1;
+  useZoomStore.setState({ level: offered });
+}
 
 export function percentOf(level: ZoomLevel): string {
   return `${Math.round(level * 100)}%`;

@@ -46,7 +46,7 @@ impl SessionManager {
             // record is already in a log that is going with it.
             return Ok(false);
         };
-        tracked.title = title;
+        tracked.entry.title = title;
         Ok(true)
     }
 
@@ -80,7 +80,7 @@ impl SessionManager {
         let Some(tracked) = sessions.get_mut(id.0.as_ref()) else {
             return Ok(false);
         };
-        tracked.title = Some(title);
+        tracked.entry.title = Some(title);
         Ok(true)
     }
 
@@ -90,7 +90,7 @@ impl SessionManager {
             .lock()
             .expect("session map lock poisoned")
             .get(id.0.as_ref())
-            .map(|tracked| Arc::clone(&tracked.log))
+            .map(|tracked| Arc::clone(&tracked.entry.log))
     }
 
     /// Sets the model a session runs on, returning whether the session existed.
@@ -121,7 +121,7 @@ impl SessionManager {
             // record is already in a log that is going with it.
             return Ok(false);
         };
-        tracked.model = model;
+        tracked.selection.model = model;
         Ok(true)
     }
 
@@ -132,7 +132,7 @@ impl SessionManager {
             .lock()
             .expect("session map lock poisoned")
             .get(id.0.as_ref())
-            .and_then(|tracked| tracked.model.clone())
+            .and_then(|tracked| tracked.selection.model.clone())
     }
 
     /// The agent definition this session runs.
@@ -147,9 +147,10 @@ impl SessionManager {
         let tracked = sessions.get(id.0.as_ref())?;
         Some(AgentProfile {
             instructions: Vec::new(),
-            model: tracked.model.clone(),
+            model: tracked.selection.model.clone(),
             tools: tracked
-                .tool_policy
+                .toolset
+                .policy
                 .clone()
                 .unwrap_or_else(|| agent_policy.clone()),
         })
@@ -180,7 +181,7 @@ impl SessionManager {
         let Some(tracked) = sessions.get_mut(id.0.as_ref()) else {
             return Ok(false);
         };
-        tracked.thinking = level;
+        tracked.selection.thinking = level;
         Ok(true)
     }
 
@@ -191,7 +192,7 @@ impl SessionManager {
             .lock()
             .expect("session map lock poisoned")
             .get(id.0.as_ref())
-            .and_then(|tracked| tracked.thinking.clone())
+            .and_then(|tracked| tracked.selection.thinking.clone())
     }
 
     /// Reads the sandbox level a session runs under, if it exists.
@@ -224,7 +225,7 @@ impl SessionManager {
         let Some(tracked) = sessions.get(id.0.as_ref()) else {
             return Ok(false);
         };
-        tracked.session.set_sandbox(level);
+        tracked.entry.session.set_sandbox(level);
         Ok(true)
     }
 
@@ -235,7 +236,7 @@ impl SessionManager {
             .lock()
             .expect("session map lock poisoned")
             .get(id.0.as_ref())
-            .and_then(|tracked| tracked.title.clone())
+            .and_then(|tracked| tracked.entry.title.clone())
     }
 
     /// Looks up a session's runtime handle by wire id.
@@ -245,7 +246,7 @@ impl SessionManager {
             .lock()
             .expect("session map lock poisoned")
             .get(id.0.as_ref())
-            .map(|tracked| Arc::clone(&tracked.session))
+            .map(|tracked| Arc::clone(&tracked.entry.session))
     }
 
     /// The tools this session runs with.
@@ -258,9 +259,10 @@ impl SessionManager {
         let tracked = sessions.get(id.0.as_ref())?;
         tracked
             .mcp
+            .session
             .as_ref()
             .map(|mcp| Arc::clone(&mcp.tools))
-            .or_else(|| tracked.tools.clone())
+            .or_else(|| tracked.toolset.set.clone())
     }
 
     /// Sets the tools this session was prepared with, returning whether it exists.
@@ -272,7 +274,7 @@ impl SessionManager {
             .get_mut(id.0.as_ref())
         {
             Some(tracked) => {
-                tracked.tools = Some(tools);
+                tracked.toolset.set = Some(tools);
                 true
             }
             None => false,
@@ -288,7 +290,7 @@ impl SessionManager {
             .get_mut(id.0.as_ref())
         {
             Some(tracked) => {
-                tracked.tool_policy = Some(policy);
+                tracked.toolset.policy = Some(policy);
                 true
             }
             None => false,
@@ -302,6 +304,6 @@ impl SessionManager {
             .lock()
             .expect("session map lock poisoned")
             .get(id.0.as_ref())
-            .and_then(|tracked| tracked.tool_policy.clone())
+            .and_then(|tracked| tracked.toolset.policy.clone())
     }
 }

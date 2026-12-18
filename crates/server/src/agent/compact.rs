@@ -44,12 +44,13 @@ impl Agent {
         &self,
         params: Value,
     ) -> Result<CompactSessionResponse, AcpError> {
-        if self.shutting_down.load(Ordering::Acquire) {
+        if self.runtime.shutting_down.load(Ordering::Acquire) {
             return Err(AcpError::new(INTERNAL_ERROR, "the agent is shutting down"));
         }
 
         let request: CompactSessionRequest = parse_params(params)?;
         let (session, log) = self
+            .runtime
             .sessions
             .with_log(&request.session_id)
             .ok_or_else(|| session_not_found(&request.session_id))?;
@@ -60,7 +61,7 @@ impl Agent {
         // the caller can retry. Holding the write side keeps a prompt from
         // starting between the history the summary reads and the one it
         // replaces.
-        let Ok(_running) = self.prompt_gate.try_write() else {
+        let Ok(_running) = self.runtime.prompt_gate.try_write() else {
             return Err(AcpError::new(
                 SESSION_BUSY,
                 "session already has an active turn",
@@ -73,9 +74,12 @@ impl Agent {
             ));
         }
 
-        let tools = self.tools_for(&request.session_id);
+        let tools = self
+            .runtime
+            .mcp
+            .tools(&request.session_id, &self.runtime.tools);
         let sink = DeltaSink {
-            hub: &self.hub,
+            hub: &self.runtime.hub,
             session_id: &request.session_id,
         };
         let result = compact::compact(
@@ -91,7 +95,7 @@ impl Agent {
         // Compaction runs between turns, so every turn started so far sits
         // before the summary.
         let after_turns = session.turns_started();
-        self.hub.send_status(
+        self.runtime.hub.send_status(
             SRUD_SESSION_COMPACTED,
             serde_json::to_value(SessionCompacted {
                 session_id: request.session_id.clone(),
@@ -167,6 +171,7 @@ mod tests {
         assert_eq!(reply["summary"], json!("## Goal\nfix"));
         assert_eq!(reply["afterTurns"], json!(1));
         let session = agent
+            .runtime
             .sessions
             .get(&session_id)
             .expect("the session is live");
