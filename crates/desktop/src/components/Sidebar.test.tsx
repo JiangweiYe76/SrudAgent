@@ -327,3 +327,27 @@ describe('the strip above the conversations', () => {
     expect(document.body.textContent).toContain('Add server');
   });
 });
+
+describe('Sidebar failed sessions', () => {
+  it('marks the row whose conversation did not open, and only that row', () => {
+    mount();
+    render([
+      {
+        ...session('s1'),
+        loadError: {
+          source: 'session-load',
+          message: 'cannot load the session: no session record',
+        },
+      },
+      session('s2'),
+    ]);
+    const [failed, healthy] = rows();
+
+    expect(
+      failed.querySelector('[aria-label="Could not open this conversation"]'),
+    ).not.toBeNull();
+    expect(
+      healthy.querySelector('[aria-label="Could not open this conversation"]'),
+    ).toBeNull();
+  });
+});
