@@ -1,6 +1,5 @@
-// The one way a failure is drawn, wherever it is drawn. The words arrive
-// already chosen: which words fit belongs to the failure's source, and this
-// only knows how to show them.
+// A failure stated in one row. The words arrive already chosen — which words
+// fit belongs to the failure's source — and this only knows how to show them.
 import { TriangleAlert } from 'lucide-react';
 import { Modal, ModalContent, ModalTrigger } from '@/components/ui/modal';
 import { t } from '@/lib/i18n';

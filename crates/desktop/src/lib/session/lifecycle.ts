@@ -80,10 +80,10 @@ export function applyTurnEnded(params: Json) {
 // rather than on the app: the handshake went through and the rest of the list
 // still opens, so a field that says the app could not start would be describing
 // something that did not happen.
-function setLoadError(localId: string, error: ErrorReport | null) {
+function setLoadError(localId: string, error: ErrorReport) {
   useSessionStore.setState((s) => ({
     sessions: s.sessions.map((sess) =>
-      sess.id === localId ? { ...sess, loadError: error ?? undefined } : sess,
+      sess.id === localId ? { ...sess, loadError: error } : sess,
     ),
   }));
 }

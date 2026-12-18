@@ -13,16 +13,12 @@ import type {
 } from './types';
 import { DEFAULT_SANDBOX_MODE } from './types';
 
-// What a start that never happened reports. The mock states the failure instead
-// of provoking it: the startup surface is what a preview is for, not the spawn
-// that fails.
+// What a start that never got an answer reports. The mock states the failure
+// instead of provoking it: the startup surface is what a preview is for, not
+// the failure that produces it.
 const STARTUP_FAILURE: ErrorReport = {
   source: 'startup',
-  message:
-    'failed to start the agent: spawn srud-agent ENOENT: no such file or ' +
-    'directory; set SRUD_AGENT_BIN to its path or put it on PATH',
-  // A binary that is not there will not be there next time either.
-  retryable: false,
+  message: 'the agent did not answer the initialize request',
 };
 
 const NOW = Date.now();
@@ -173,17 +169,14 @@ export function mockSessions(): {
   const base = NOW - 20 * MINUTE;
   // A conversation the agent lists but will not hand over: the row is there, the
   // history never arrives. Its reason is what the session's own surface reads,
-  // and dismissing the start failure is what brings it into view.
+  // in the same frame as the start failure.
   const unreadable: Session = {
     ...session('Unreadable log', [], 2),
     backendId: 'backend-mock-unreadable',
     loadError: {
       source: 'session-load',
-      message:
-        'failed to read the session log at sessions/backend-mock-unreadable.jsonl: ' +
-        'expected value at line 1 column 1',
-      // A log that failed to parse will fail to parse again.
-      retryable: false,
+      code: -32603,
+      message: 'cannot load the session: the session log has no session record',
     },
   };
 

@@ -35,40 +35,39 @@ afterEach(() => {
 const buttons = (shown: HTMLElement) =>
   [...shown.querySelectorAll('button')] as HTMLButtonElement[];
 
-const MISSING: ErrorReport = {
+const FAILED: ErrorReport = {
   source: 'startup',
-  message: 'failed to start the agent: spawn srud-agent ENOENT',
-  retryable: false,
+  message: 'the agent did not answer the initialize request',
 };
 
 describe('the failure notice', () => {
   it('says what it was handed, and leaves the message to details', () => {
     const shown = render(
-      <ErrorNotice title="The agent could not be found" report={MISSING} />,
+      <ErrorNotice title="The agent could not start" report={FAILED} />,
     );
 
-    expect(shown.textContent).toContain('The agent could not be found');
+    expect(shown.textContent).toContain('The agent could not start');
     // A line in the flow of what it interrupted carries the headline only.
-    expect(shown.textContent).not.toContain('spawn srud-agent');
+    expect(shown.textContent).not.toContain('initialize request');
   });
 
   it('states the message itself where it takes the pane', () => {
     const shown = render(
       <ErrorNotice
-        title="The agent could not be found"
-        report={MISSING}
+        title="The agent could not start"
+        report={FAILED}
         showMessage
       />,
     );
 
-    expect(shown.textContent).toContain('spawn srud-agent ENOENT');
+    expect(shown.textContent).toContain('initialize request');
   });
 
   it('keeps the code and the whole message for the details view', () => {
     const shown = render(
       <ErrorNotice
-        title="The model request failed"
-        report={{ ...MISSING, source: 'turn', code: -32603 }}
+        title="The agent could not start"
+        report={{ ...FAILED, code: -32603 }}
       />,
     );
     const details = buttons(shown).find(
@@ -79,7 +78,7 @@ describe('the failure notice', () => {
 
     const dialog = document.body.querySelector('[role="dialog"]');
     expect(dialog?.textContent).toContain('-32603');
-    expect(dialog?.textContent).toContain('spawn srud-agent ENOENT');
+    expect(dialog?.textContent).toContain('initialize request');
   });
 
   it('draws only the actions it was handed, and runs them', () => {
@@ -87,7 +86,7 @@ describe('the failure notice', () => {
     const shown = render(
       <ErrorNotice
         title="The agent could not start"
-        report={MISSING}
+        report={FAILED}
         actions={[{ label: 'Retry', onSelect: () => picked++ }]}
       />,
     );
@@ -105,9 +104,8 @@ describe('the failure notice', () => {
   });
 
   it('offers nothing but details when a cause has no action left', () => {
-    // A binary that is not there is not made there by asking again.
     const shown = render(
-      <ErrorNotice title="The agent could not be found" report={MISSING} />,
+      <ErrorNotice title="The agent could not start" report={FAILED} />,
     );
 
     expect(buttons(shown).map((button) => button.textContent)).toEqual([

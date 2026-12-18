@@ -47,8 +47,6 @@ import {
   findTranscriptMatches,
   searchCriteriaKey,
 } from './lib/transcriptSearch';
-import { startupTitle } from './lib/errors';
-import { startLoad } from './lib/session/lifecycle';
 import { t } from './lib/i18n';
 import './styles.css';
 
@@ -407,25 +405,19 @@ function App() {
   const onInitRetry = useCallback(() => {
     void init();
   }, [init]);
-  // A conversation that failed to open is asked for again from where it failed,
-  // which is the load rather than the start that already went through.
-  const onRetryLoad = useCallback(() => {
-    startLoad(activeId, false);
-  }, [activeId]);
 
-  // One row per failure still standing. A start that failed and a conversation
-  // that would not open are both true at once, so both are stated at once: the
-  // pane is empty for both reasons, not for the last one to arrive.
+  // Every reason the pane is empty, in one frame: a start that failed and a
+  // conversation that would not open each get a row rather than one hiding the
+  // other. Retrying a start asks the agent again; a conversation whose log
+  // would not open has nothing to retry, so only the start offers one.
   const errorRows = useMemo(() => {
     const rows: ErrorRow[] = [];
     if (startupError) {
       rows.push({
         key: 'startup',
         report: startupError,
-        title: startupTitle(startupError),
-        actions: startupError.retryable
-          ? [{ label: t('error.retry'), onSelect: onInitRetry }]
-          : [],
+        title: t('error.startupFailed'),
+        actions: [{ label: t('error.retry'), onSelect: onInitRetry }],
       });
     }
     const loadError = active?.loadError;
@@ -434,13 +426,11 @@ function App() {
         key: `load:${active?.id}`,
         report: loadError,
         title: t('error.sessionLoad'),
-        actions: loadError.retryable
-          ? [{ label: t('error.retry'), onSelect: onRetryLoad }]
-          : [],
+        actions: [],
       });
     }
     return rows;
-  }, [startupError, active?.id, active?.loadError, onInitRetry, onRetryLoad]);
+  }, [startupError, active?.id, active?.loadError, onInitRetry]);
 
   return (
     <div className="flex h-full">

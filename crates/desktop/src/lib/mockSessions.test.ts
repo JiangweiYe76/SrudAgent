@@ -9,9 +9,7 @@ describe('mock sessions', () => {
     const { startupError } = mockSessions();
 
     expect(startupError?.source).toBe('startup');
-    expect(startupError?.message).toContain('spawn srud-agent ENOENT');
-    // Nothing can be done about a binary that is not there.
-    expect(startupError?.retryable).toBe(false);
+    expect(startupError?.message).toContain('initialize request');
   });
 
   it('opens on a conversation whose history did not arrive', () => {
@@ -19,9 +17,8 @@ describe('mock sessions', () => {
 
     expect(activeId).toBe(sessions[0].id);
     expect(sessions[0].loadError?.source).toBe('session-load');
-    expect(sessions[0].loadError?.message).toContain(
-      'failed to read the session log',
-    );
+    expect(sessions[0].loadError?.code).toBe(-32603);
+    expect(sessions[0].loadError?.message).toContain('cannot load the session');
     expect(sessions[0].turns).toEqual([]);
   });
 });

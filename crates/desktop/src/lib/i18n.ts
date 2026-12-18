@@ -124,8 +124,6 @@ const en = {
   'turn.error.code': 'Code',
   'turn.error.message': 'Message',
 
-  'error.startupMissing': 'The agent could not be found',
-  'error.startupPermission': 'The agent cannot be run',
   'error.startupFailed': 'The agent could not start',
   'error.sessionLoad': 'Could not open this conversation',
   'error.retry': 'Retry',

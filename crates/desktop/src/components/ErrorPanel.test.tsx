@@ -37,14 +37,13 @@ const buttons = (shown: HTMLElement) =>
 
 const START_FAILED: ErrorReport = {
   source: 'startup',
-  message: 'failed to start the agent: spawn srud-agent ENOENT',
-  retryable: false,
+  message: 'the agent did not answer the initialize request',
 };
 
 const LOG_UNREADABLE: ErrorReport = {
   source: 'session-load',
-  message: 'failed to read the session log at sessions/x.jsonl',
-  retryable: false,
+  code: -32603,
+  message: 'cannot load the session: the session log has no session record',
 };
 
 const row = (key: string, report: ErrorReport, title: string): ErrorRow => ({
@@ -59,7 +58,7 @@ describe('the pane a failure takes over', () => {
     const shown = render(
       <ErrorPanel
         rows={[
-          row('startup', START_FAILED, 'The agent could not be found'),
+          row('startup', START_FAILED, 'The agent could not start'),
           row('load:s1', LOG_UNREADABLE, 'Could not open this conversation'),
         ]}
       />,
@@ -71,8 +70,8 @@ describe('the pane a failure takes over', () => {
     // reads as one statement rather than two unrelated warnings.
     expect(alerts[0].parentElement).toBe(alerts[1].parentElement);
     expect(alerts[0].parentElement?.className).toContain('border');
-    expect(shown.textContent).toContain('spawn srud-agent ENOENT');
-    expect(shown.textContent).toContain('sessions/x.jsonl');
+    expect(shown.textContent).toContain('initialize request');
+    expect(shown.textContent).toContain('no session record');
   });
 
   it('offers nothing that closes the frame', () => {
@@ -80,7 +79,7 @@ describe('the pane a failure takes over', () => {
     // so dismissing the statement would only make the emptiness unexplained.
     const shown = render(
       <ErrorPanel
-        rows={[row('startup', START_FAILED, 'The agent could not be found')]}
+        rows={[row('startup', START_FAILED, 'The agent could not start')]}
       />,
     );
 
@@ -95,7 +94,7 @@ describe('the pane a failure takes over', () => {
       <ErrorPanel
         rows={[
           {
-            ...row('startup', START_FAILED, 'The agent could not be found'),
+            ...row('startup', START_FAILED, 'The agent could not start'),
             actions: [{ label: 'Retry', onSelect: () => retried++ }],
           },
           row('load:s1', LOG_UNREADABLE, 'Could not open this conversation'),
