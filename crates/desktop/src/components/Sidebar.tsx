@@ -10,6 +10,7 @@ import {
   Plus,
   Sparkles,
   Trash2,
+  TriangleAlert,
   type LucideIcon,
 } from 'lucide-react';
 import type { Session } from '@/lib/types';
@@ -161,6 +162,9 @@ interface SessionRowProps {
   deleting: boolean;
   streaming: boolean;
   unread: boolean;
+  // The conversation is listed but did not open. The row keeps its place so the
+  // failure stays visible after moving to another session.
+  failed: boolean;
   onSelect: (id: string) => void;
   onFork: (id: string) => void;
   onRequestRename: (id: string) => void;
@@ -175,6 +179,7 @@ const SessionRow = memo(function SessionRow({
   deleting,
   streaming,
   unread,
+  failed,
   onSelect,
   onFork,
   onRequestRename,
@@ -197,6 +202,15 @@ const SessionRow = memo(function SessionRow({
           <span className="min-w-0 flex-1 truncate text-[13px]">
             {displayTitle(session)}
           </span>
+          {failed && (
+            <span
+              title={t('error.sessionLoad')}
+              aria-label={t('error.sessionLoad')}
+              className="flex shrink-0 items-center text-destructive"
+            >
+              <TriangleAlert className="h-3.5 w-3.5" />
+            </span>
+          )}
           {(streaming || unread) && (
             // Deliberately no `role="status"`: that is the deleting
             // spinner's contract, and tests read it as such. The state
@@ -253,6 +267,11 @@ const SessionRow = memo(function SessionRow({
           <span className="text-[11px] text-muted-foreground">
             {t('sidebar.updated', { time: formatDateTime(session.updatedAt) })}
           </span>
+          {failed && (
+            <span className="text-[11px] text-destructive">
+              {t('error.sessionLoad')}
+            </span>
+          )}
         </div>
       </TooltipContent>
     </Tooltip>
@@ -420,6 +439,7 @@ export const Sidebar = memo(function Sidebar({
                           deleting={deleting}
                           streaming={streaming}
                           unread={unread}
+                          failed={!!s.loadError}
                           onSelect={onSelect}
                           onFork={onFork}
                           onRequestRename={setRenamingId}
