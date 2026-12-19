@@ -9,6 +9,7 @@ use crate::config::HOME_VAR;
 use crate::test_env::{self, Guard};
 
 use super::*;
+use srud_core::tools::ToolPolicy;
 use srud_core::types::ResponseItem;
 
 /// A manager whose default workspaces land under a configuration directory

@@ -4,6 +4,7 @@ use srud_core::agent::AgentProfile;
 use srud_core::sandbox::SandboxLevel;
 use srud_core::session_event::SessionEvent;
 use srud_core::session_log::{RecordError, SessionLog};
+use srud_core::session_store::SessionLogWriter;
 use srud_core::tools::{ToolPolicy, ToolRegistry};
 
 use super::*;
@@ -46,7 +47,7 @@ impl SessionManager {
             // record is already in a log that is going with it.
             return Ok(false);
         };
-        tracked.entry.title = title;
+        tracked.set_title(title);
         Ok(true)
     }
 
@@ -80,7 +81,7 @@ impl SessionManager {
         let Some(tracked) = sessions.get_mut(id.0.as_ref()) else {
             return Ok(false);
         };
-        tracked.entry.title = Some(title);
+        tracked.set_title(Some(title));
         Ok(true)
     }
 
@@ -90,7 +91,7 @@ impl SessionManager {
             .lock()
             .expect("session map lock poisoned")
             .get(id.0.as_ref())
-            .map(|tracked| Arc::clone(&tracked.entry.log))
+            .map(Tracked::log)
     }
 
     /// Sets the model a session runs on, returning whether the session existed.
@@ -121,7 +122,7 @@ impl SessionManager {
             // record is already in a log that is going with it.
             return Ok(false);
         };
-        tracked.selection.model = model;
+        tracked.set_model(model);
         Ok(true)
     }
 
@@ -132,7 +133,7 @@ impl SessionManager {
             .lock()
             .expect("session map lock poisoned")
             .get(id.0.as_ref())
-            .and_then(|tracked| tracked.selection.model.clone())
+            .and_then(Tracked::model)
     }
 
     /// The agent definition this session runs.
@@ -145,15 +146,7 @@ impl SessionManager {
     pub fn profile(&self, id: &SessionId, agent_policy: &ToolPolicy) -> Option<AgentProfile> {
         let sessions = self.sessions.lock().expect("session map lock poisoned");
         let tracked = sessions.get(id.0.as_ref())?;
-        Some(AgentProfile {
-            instructions: Vec::new(),
-            model: tracked.selection.model.clone(),
-            tools: tracked
-                .toolset
-                .policy
-                .clone()
-                .unwrap_or_else(|| agent_policy.clone()),
-        })
+        Some(tracked.profile(agent_policy))
     }
 
     /// Sets the thinking level a session sends, returning whether it existed.
@@ -181,7 +174,7 @@ impl SessionManager {
         let Some(tracked) = sessions.get_mut(id.0.as_ref()) else {
             return Ok(false);
         };
-        tracked.selection.thinking = level;
+        tracked.set_thinking(level);
         Ok(true)
     }
 
@@ -192,7 +185,7 @@ impl SessionManager {
             .lock()
             .expect("session map lock poisoned")
             .get(id.0.as_ref())
-            .and_then(|tracked| tracked.selection.thinking.clone())
+            .and_then(Tracked::thinking)
     }
 
     /// Reads the sandbox level a session runs under, if it exists.
@@ -225,7 +218,7 @@ impl SessionManager {
         let Some(tracked) = sessions.get(id.0.as_ref()) else {
             return Ok(false);
         };
-        tracked.entry.session.set_sandbox(level);
+        tracked.session().set_sandbox(level);
         Ok(true)
     }
 
@@ -236,7 +229,7 @@ impl SessionManager {
             .lock()
             .expect("session map lock poisoned")
             .get(id.0.as_ref())
-            .and_then(|tracked| tracked.entry.title.clone())
+            .and_then(Tracked::title)
     }
 
     /// Looks up a session's runtime handle by wire id.
@@ -246,7 +239,7 @@ impl SessionManager {
             .lock()
             .expect("session map lock poisoned")
             .get(id.0.as_ref())
-            .map(|tracked| Arc::clone(&tracked.entry.session))
+            .map(|tracked| Arc::clone(tracked.session()))
     }
 
     /// The tools this session runs with.
@@ -256,13 +249,7 @@ impl SessionManager {
     #[must_use]
     pub fn tools(&self, id: &SessionId) -> Option<Arc<ToolRegistry>> {
         let sessions = self.sessions.lock().expect("session map lock poisoned");
-        let tracked = sessions.get(id.0.as_ref())?;
-        tracked
-            .mcp
-            .session
-            .as_ref()
-            .map(|mcp| Arc::clone(&mcp.tools))
-            .or_else(|| tracked.toolset.set.clone())
+        sessions.get(id.0.as_ref())?.tools()
     }
 
     /// Sets the tools this session was prepared with, returning whether it exists.
@@ -274,7 +261,7 @@ impl SessionManager {
             .get_mut(id.0.as_ref())
         {
             Some(tracked) => {
-                tracked.toolset.set = Some(tools);
+                tracked.set_tools(tools);
                 true
             }
             None => false,
@@ -290,7 +277,7 @@ impl SessionManager {
             .get_mut(id.0.as_ref())
         {
             Some(tracked) => {
-                tracked.toolset.policy = Some(policy);
+                tracked.set_tool_policy(policy);
                 true
             }
             None => false,
@@ -304,6 +291,6 @@ impl SessionManager {
             .lock()
             .expect("session map lock poisoned")
             .get(id.0.as_ref())
-            .and_then(|tracked| tracked.toolset.policy.clone())
+            .and_then(Tracked::tool_policy)
     }
 }
