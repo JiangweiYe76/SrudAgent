@@ -25,13 +25,9 @@ use std::sync::{Arc, Mutex};
 
 use chrono::SecondsFormat;
 use futures::{stream, StreamExt};
-use tokio::sync::watch;
 
 use srud_core::session::Session;
-use srud_core::session_store::SessionLogWriter;
-use srud_core::tools::{ToolPolicy, ToolRegistry};
 use srud_protocol::acp::{SessionId, SessionInfo};
-use srud_protocol::srud::methods::SessionMcpStatus;
 
 use crate::config;
 
@@ -41,11 +37,13 @@ mod mcp;
 mod metadata;
 #[cfg(test)]
 mod tests;
+mod tracked;
 mod workspace;
 
 pub use mcp::{McpInstructions, McpPhase, McpSession};
 
 use lifecycle::{find_log, log_files, names_session, prune_empty_log_dirs};
+use tracked::Tracked;
 use workspace::{is_our_workspace, same_directory};
 
 /// How many stored logs are read at once while a listing is built.
@@ -53,119 +51,6 @@ use workspace::{is_our_workspace, same_directory};
 /// Each log is a whole conversation, so one long file would otherwise hold
 /// every later session behind it.
 const MAX_SUMMARIZED_LOGS: usize = 8;
-
-/// A tracked session: the runtime handle plus the wire-level context.
-struct Tracked {
-    /// The session and the log its turns are recorded into.
-    entry: SessionEntry,
-    /// The model and thinking level the session runs with.
-    selection: ModelSelection,
-    /// The MCP connections and how far they have got.
-    mcp: McpState,
-    /// The prepared tool set and the policy it was assembled under.
-    toolset: ToolState,
-}
-
-/// The session and the log its turns are recorded into.
-struct SessionEntry {
-    session: Arc<Session>,
-    /// Where this session's turns are recorded.
-    ///
-    /// Held beside the session rather than looked up per turn so that a turn and
-    /// its log cannot come from different sessions: the two are registered
-    /// together and are never separated.
-    log: Arc<srud_core::session_store::SessionLogWriter>,
-    /// The agent's display title. `None` until the first prompt names the
-    /// session, or until a client renames it.
-    title: Option<String>,
-}
-
-/// The model a session runs on and the thinking level it sends.
-struct ModelSelection {
-    /// The model this session runs on, as last chosen. Seeded from the provider
-    /// configuration when the session is created, and changed only by the client
-    /// that selects another one.
-    model: Option<String>,
-    /// The thinking level this session sends, as last chosen. Seeded from the
-    /// model's default when it declares thinking, and re-projected when the
-    /// model changes.
-    thinking: Option<String>,
-}
-
-/// What this session's MCP servers contributed and how far they have got.
-struct McpState {
-    /// What this session's MCP servers contributed, when they contributed
-    /// anything.
-    ///
-    /// Held here rather than in the agent so a session's connections are dropped
-    /// with it: closing or deleting the session closes what it opened.
-    session: Option<Arc<McpSession>>,
-    /// How far this session's servers have got.
-    phase: McpPhase,
-    /// What a client last heard about those servers.
-    ///
-    /// Kept beside the phase so a session opened again can be told the state it
-    /// already had, rather than showing nothing until the next change.
-    status: Option<SessionMcpStatus>,
-    /// Wakes whoever is waiting for the servers to settle.
-    ///
-    /// Subscribed to before a wait, so the map lock is never held across one.
-    changes: watch::Sender<McpPhase>,
-    /// The task connecting this session's servers, aborted when it goes.
-    task: Option<tokio::task::AbortHandle>,
-    /// Whether a turn has already spent the bounded wait for this attempt.
-    waited: bool,
-}
-
-/// The tools this session runs with after its own policy narrowed the agent's set.
-struct ToolState {
-    /// The tools this session runs with. `None` until the session is prepared.
-    set: Option<Arc<ToolRegistry>>,
-    /// The policy this session was prepared with.
-    policy: Option<ToolPolicy>,
-}
-
-impl Tracked {
-    fn new(
-        session: Arc<Session>,
-        log: Arc<srud_core::session_store::SessionLogWriter>,
-        title: Option<String>,
-        model: Option<String>,
-        thinking: Option<String>,
-    ) -> Self {
-        let (mcp_changes, _) = watch::channel(McpPhase::Idle);
-        Self {
-            entry: SessionEntry {
-                session,
-                log,
-                title,
-            },
-            selection: ModelSelection { model, thinking },
-            mcp: McpState {
-                session: None,
-                phase: McpPhase::Idle,
-                status: None,
-                changes: mcp_changes,
-                task: None,
-                waited: false,
-            },
-            toolset: ToolState {
-                set: None,
-                policy: None,
-            },
-        }
-    }
-
-    /// Announces a phase to whoever is waiting on this session's servers.
-    ///
-    /// `send_replace` rather than `send`: a phase usually changes while nobody
-    /// is waiting, and the value still has to be there for the first waiter.
-    fn set_phase(&mut self, phase: McpPhase) {
-        self.mcp.phase = phase.clone();
-        self.mcp.task = None;
-        self.mcp.changes.send_replace(phase);
-    }
-}
 
 /// Why a session could not be started.
 #[derive(Debug, thiserror::Error)]
@@ -302,12 +187,7 @@ impl SessionManager {
             .lock()
             .expect("session map lock poisoned")
             .get(id.0.as_ref())
-            .map(|tracked| {
-                (
-                    Arc::clone(&tracked.entry.session),
-                    Arc::clone(&tracked.entry.log),
-                )
-            })
+            .map(Tracked::handles)
     }
 
     /// Interrupts every live session's active turn.
@@ -318,7 +198,7 @@ impl SessionManager {
         let sessions = self.sessions.lock().expect("session map lock poisoned");
         sessions
             .values()
-            .filter(|tracked| tracked.entry.session.interrupt())
+            .filter(|tracked| tracked.session().interrupt())
             .count()
     }
 
@@ -331,8 +211,8 @@ impl SessionManager {
         let sessions = self.sessions.lock().expect("session map lock poisoned");
         let mut running = 0;
         for tracked in sessions.values() {
-            running += tracked.entry.session.jobs().running();
-            tracked.entry.session.jobs().cancel_all();
+            running += tracked.session().jobs().running();
+            tracked.session().jobs().cancel_all();
         }
         running
     }
@@ -343,7 +223,7 @@ impl SessionManager {
         let sessions = self.sessions.lock().expect("session map lock poisoned");
         sessions
             .values()
-            .map(|tracked| tracked.entry.session.jobs().running())
+            .map(|tracked| tracked.session().jobs().running())
             .sum()
     }
 
@@ -360,9 +240,7 @@ impl SessionManager {
             .remove(id.0.as_ref());
         match removed {
             Some(tracked) => {
-                if let Some(task) = tracked.mcp.task {
-                    task.abort();
-                }
+                tracked.abort_mcp_task();
                 true
             }
             None => false,
@@ -390,11 +268,8 @@ impl SessionManager {
             .lock()
             .expect("session map lock poisoned")
             .remove(id.0.as_ref());
-        if let Some(task) = removed
-            .as_ref()
-            .and_then(|tracked| tracked.mcp.task.as_ref())
-        {
-            task.abort();
+        if let Some(tracked) = removed.as_ref() {
+            tracked.abort_mcp_task();
         }
 
         let Ok(path) = find_log(id).await else {
@@ -404,7 +279,7 @@ impl SessionManager {
         // A session this agent is not holding is deleted from disk alone, so what
         // it worked in is in its log rather than in memory.
         let cwd = match &removed {
-            Some(tracked) => tracked.entry.session.cwd().to_path_buf(),
+            Some(tracked) => tracked.session().cwd().to_path_buf(),
             // The session came from a listing and is deleted without ever being
             // opened, so what it worked in is in its log and nowhere else.
             None => {
@@ -459,14 +334,14 @@ impl SessionManager {
             let live: Vec<SessionInfo> = sessions
                 .iter()
                 .filter(|(_, tracked)| {
-                    cwd.is_none_or(|dir| same_directory(tracked.entry.session.cwd(), dir))
+                    cwd.is_none_or(|dir| same_directory(tracked.session().cwd(), dir))
                 })
                 .map(|(id, tracked)| {
                     let mut info = SessionInfo::new(
                         SessionId::new(id.clone()),
-                        tracked.entry.session.cwd().to_path_buf(),
+                        tracked.session().cwd().to_path_buf(),
                     );
-                    info.title = tracked.entry.title.clone();
+                    info.title = tracked.title();
                     info
                 })
                 .collect();

@@ -277,9 +277,7 @@ impl Agent {
                     format!("cannot assemble the session's tools: {err}"),
                 )
             })?;
-        if !self.runtime.sessions.set_tool_policy(id, policy)
-            || !self.runtime.sessions.set_tools(id, tools)
-        {
+        if !self.runtime.sessions.set_prepared_tools(id, tools, policy) {
             return Err(session_not_found(id));
         }
         Ok(())

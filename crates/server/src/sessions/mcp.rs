@@ -2,7 +2,10 @@
 
 use std::time::Duration;
 
-use srud_core::tools::Diagnostic;
+use tokio::sync::watch;
+
+use srud_core::tools::{Diagnostic, ToolRegistry};
+use srud_protocol::srud::methods::SessionMcpStatus;
 
 use super::*;
 
@@ -62,8 +65,7 @@ impl SessionManager {
             .get_mut(id.0.as_ref())
         {
             Some(tracked) => {
-                tracked.mcp.session = Some(mcp);
-                tracked.set_phase(McpPhase::Ready);
+                tracked.set_mcp(mcp);
                 true
             }
             None => false,
@@ -79,8 +81,7 @@ impl SessionManager {
             .get_mut(id.0.as_ref())
         {
             Some(tracked) => {
-                tracked.mcp.waited = false;
-                tracked.set_phase(McpPhase::Connecting);
+                tracked.set_mcp_connecting();
                 true
             }
             None => false,
@@ -98,11 +99,8 @@ impl SessionManager {
             .expect("session map lock poisoned")
             .get_mut(id.0.as_ref())
         {
-            Some(tracked) if tracked.mcp.phase == McpPhase::Connecting && !tracked.mcp.waited => {
-                tracked.mcp.waited = true;
-                true
-            }
-            _ => false,
+            Some(tracked) => tracked.take_mcp_wait(),
+            None => false,
         }
     }
 
@@ -115,7 +113,7 @@ impl SessionManager {
             .get_mut(id.0.as_ref())
         {
             Some(tracked) => {
-                tracked.set_phase(McpPhase::Failed(reason));
+                tracked.set_mcp_failed(reason);
                 true
             }
             None => false,
@@ -130,13 +128,7 @@ impl SessionManager {
             .expect("session map lock poisoned")
             .get_mut(id.0.as_ref())
         {
-            // A task that already finished has left its phase behind; there is
-            // nothing left to abort.
-            Some(tracked) if tracked.mcp.phase == McpPhase::Connecting => {
-                tracked.mcp.task = Some(task);
-                true
-            }
-            Some(_) => false,
+            Some(tracked) => tracked.set_mcp_task(task),
             None => false,
         }
     }
@@ -150,7 +142,7 @@ impl SessionManager {
             .get_mut(id.0.as_ref())
         {
             Some(tracked) => {
-                tracked.mcp.status = Some(status);
+                tracked.set_mcp_status(status);
                 true
             }
             None => false,
@@ -164,7 +156,7 @@ impl SessionManager {
             .lock()
             .expect("session map lock poisoned")
             .get(id.0.as_ref())
-            .and_then(|tracked| tracked.mcp.status.clone())
+            .and_then(Tracked::mcp_status)
     }
 
     /// How far a session's servers have got, if the session exists.
@@ -174,7 +166,7 @@ impl SessionManager {
             .lock()
             .expect("session map lock poisoned")
             .get(id.0.as_ref())
-            .map(|tracked| tracked.mcp.phase.clone())
+            .map(Tracked::mcp_phase)
     }
 
     /// Waits until a session's servers settle, or `timeout` passes.
@@ -210,7 +202,7 @@ impl SessionManager {
             .lock()
             .expect("session map lock poisoned")
             .get(id.0.as_ref())
-            .map(|tracked| tracked.mcp.changes.subscribe())
+            .map(Tracked::mcp_changes)
     }
 
     /// What this session's MCP servers contributed, when they contributed
@@ -224,6 +216,6 @@ impl SessionManager {
             .lock()
             .expect("session map lock poisoned")
             .get(id.0.as_ref())
-            .and_then(|tracked| tracked.mcp.session.clone())
+            .and_then(Tracked::mcp_session)
     }
 }
