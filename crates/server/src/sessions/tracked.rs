@@ -189,13 +189,10 @@ impl Tracked {
             .or_else(|| self.toolset.set.clone())
     }
 
-    /// Sets the tools this session was prepared with.
-    pub(super) fn set_tools(&mut self, tools: Arc<ToolRegistry>) {
+    /// Sets the tools this session was prepared with and the policy they were
+    /// assembled under.
+    pub(super) fn set_prepared_tools(&mut self, tools: Arc<ToolRegistry>, policy: ToolPolicy) {
         self.toolset.set = Some(tools);
-    }
-
-    /// Sets the policy this session was prepared with.
-    pub(super) fn set_tool_policy(&mut self, policy: ToolPolicy) {
         self.toolset.policy = Some(policy);
     }
 

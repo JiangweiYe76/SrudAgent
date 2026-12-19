@@ -252,8 +252,14 @@ impl SessionManager {
         sessions.get(id.0.as_ref())?.tools()
     }
 
-    /// Sets the tools this session was prepared with, returning whether it exists.
-    pub fn set_tools(&self, id: &SessionId, tools: Arc<ToolRegistry>) -> bool {
+    /// Sets the tools this session was prepared with and the policy they were
+    /// assembled under, returning whether it exists.
+    pub fn set_prepared_tools(
+        &self,
+        id: &SessionId,
+        tools: Arc<ToolRegistry>,
+        policy: ToolPolicy,
+    ) -> bool {
         match self
             .sessions
             .lock()
@@ -261,23 +267,7 @@ impl SessionManager {
             .get_mut(id.0.as_ref())
         {
             Some(tracked) => {
-                tracked.set_tools(tools);
-                true
-            }
-            None => false,
-        }
-    }
-
-    /// Sets the policy this session was prepared with, returning whether it exists.
-    pub fn set_tool_policy(&self, id: &SessionId, policy: ToolPolicy) -> bool {
-        match self
-            .sessions
-            .lock()
-            .expect("session map lock poisoned")
-            .get_mut(id.0.as_ref())
-        {
-            Some(tracked) => {
-                tracked.set_tool_policy(policy);
+                tracked.set_prepared_tools(tools, policy);
                 true
             }
             None => false,
