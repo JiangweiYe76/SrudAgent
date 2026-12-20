@@ -11,7 +11,8 @@ const bridge = vi.hoisted(() => ({ readImageFile: vi.fn() }));
 
 vi.mock('@/lib/acp', () => ({ readImageFile: bridge.readImageFile }));
 
-import { Markdown, MarkdownImageBase } from './Markdown';
+import { Markdown } from './Markdown';
+import { MarkdownImageBase } from './markdownImageBase';
 import { forgetMarkdownImages } from '@/lib/markdownImages';
 
 let container: HTMLDivElement;

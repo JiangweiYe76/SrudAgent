@@ -10,10 +10,11 @@
 // contents, and tool output is arbitrary text from the machine the agent runs
 // on: the `read` tool pointed at a markdown file puts one there. The block would
 // close early and the rest of the JSON would be rendered as prose.
-import { createLowlight, common } from 'lowlight';
+import { createLowlight } from 'lowlight';
+import json from 'highlight.js/lib/languages/json';
 import type { HastNode } from './rehypeCodeLines';
 
-const lowlight = createLowlight(common);
+const lowlight = createLowlight({ json });
 
 /** A JSON payload, and how to show it. */
 export interface JsonPayload {

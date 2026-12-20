@@ -25,3 +25,24 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
     <App />
   </React.StrictMode>,
 );
+
+// The transcript renderer is a chunk of its own so its syntax pipeline and
+// KaTeX stay off the first paint path; warming it while the window is idle
+// keeps the first message from waiting on it.
+//
+// WebKit's WKWebView has no `requestIdleCallback`, so the timer is the path
+// macOS takes.
+const prefetchMarkdown = () => void import('./components/Markdown');
+const idleWindow = window as Window & {
+  requestIdleCallback?: (
+    callback: () => void,
+    options?: { timeout: number },
+  ) => number;
+};
+// Called as a member so `this` is the window: WebIDL methods reject a detached
+// call with an illegal invocation.
+if (typeof idleWindow.requestIdleCallback === 'function') {
+  idleWindow.requestIdleCallback(prefetchMarkdown, { timeout: 3000 });
+} else {
+  setTimeout(prefetchMarkdown, 1500);
+}

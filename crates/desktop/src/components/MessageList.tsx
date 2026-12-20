@@ -34,7 +34,8 @@ import {
 } from '@/lib/transcriptFindDom';
 import { t } from '@/lib/i18n';
 import { imageSrc } from '@/lib/images';
-import { Markdown, MarkdownImageBase } from '@/components/Markdown';
+import { Markdown } from '@/components/MarkdownLazy';
+import { MarkdownImageBase } from '@/components/markdownImageBase';
 import { JsonBlock } from '@/components/JsonBlock';
 import { DiffBlock } from '@/components/DiffBlock';
 import { TurnErrorNotice } from '@/components/TurnErrorNotice';

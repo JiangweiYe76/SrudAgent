@@ -10,7 +10,7 @@
     "dev:app:mock": "cross-env WEBKIT_DISABLE_DMABUF_RENDERER=1 VITE_SRUD_MOCK=1 tauri dev",
     "test": "vitest run",
     "dev:app": "cross-env WEBKIT_DISABLE_DMABUF_RENDERER=1 tauri dev",
-    "build": "tsc && vite build",
+    "build": "tsc && vite build && node scripts/bundle-budget.mjs",
     "preview": "vite preview",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
