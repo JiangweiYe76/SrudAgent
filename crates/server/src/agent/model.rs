@@ -371,7 +371,7 @@ mod tests {
         SESSION_PROMPT, SESSION_SET_CONFIG_OPTION, SRUD_PROVIDER_SET_DEFAULT,
     };
     use srud_protocol::acp::SessionId;
-    use srud_protocol::error::{INVALID_PARAMS, METHOD_NOT_FOUND};
+    use srud_protocol::error::{INVALID_PARAMS, METHOD_NOT_FOUND, SESSION_NOT_FOUND};
 
     #[tokio::test]
     async fn a_new_session_offers_the_configured_models() {
@@ -673,5 +673,28 @@ mod tests {
                 .await,
         );
         assert_eq!(i32::from(error.code), METHOD_NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn setting_an_option_on_an_unknown_session_is_not_found() {
+        let (agent, _factory) = providers_agent(vec![]);
+        initialize(&agent).await;
+        let _home = home();
+
+        let error = error_of(
+            agent
+                .handle(request(
+                    SESSION_SET_CONFIG_OPTION,
+                    json!({
+                        "sessionId": "missing",
+                        "configId": "model",
+                        "value": "openai/small",
+                    }),
+                ))
+                .await,
+        );
+
+        assert_eq!(i32::from(error.code), SESSION_NOT_FOUND);
+        assert_eq!(error.data, Some(json!({ "sessionId": "missing" })));
     }
 }

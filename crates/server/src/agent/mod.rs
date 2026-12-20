@@ -366,6 +366,7 @@ fn session_not_found(id: &SessionId) -> AcpError {
         SESSION_NOT_FOUND,
         format!("no session with ID `{}`", id.0.as_ref()),
     )
+    .data(serde_json::json!({ "sessionId": id.0.as_ref() }))
 }
 
 /// Deserialises method params, reporting invalid payloads as

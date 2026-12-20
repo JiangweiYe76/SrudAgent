@@ -105,7 +105,7 @@ fn available_modes() -> &'static [SessionMode] {
 mod tests {
     use crate::agent::support::*;
     use srud_protocol::acp::methods::SESSION_SET_MODE;
-    use srud_protocol::error::INVALID_PARAMS;
+    use srud_protocol::error::{INVALID_PARAMS, SESSION_NOT_FOUND};
 
     #[tokio::test]
     async fn a_new_session_offers_workspace_write() {
@@ -155,5 +155,27 @@ mod tests {
                 .await,
         );
         assert_eq!(i32::from(error.code), INVALID_PARAMS);
+    }
+
+    #[tokio::test]
+    async fn setting_the_mode_of_an_unknown_session_is_not_found() {
+        let _home = home();
+        let agent = agent(scripted(vec![]));
+        initialize(&agent).await;
+
+        let error = error_of(
+            agent
+                .handle(request(
+                    SESSION_SET_MODE,
+                    serde_json::json!({ "sessionId": "missing", "modeId": "full-access" }),
+                ))
+                .await,
+        );
+
+        assert_eq!(i32::from(error.code), SESSION_NOT_FOUND);
+        assert_eq!(
+            error.data,
+            Some(serde_json::json!({ "sessionId": "missing" }))
+        );
     }
 }

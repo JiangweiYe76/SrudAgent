@@ -115,7 +115,14 @@ impl Agent {
                 "session/list cwd must be an absolute path",
             ));
         }
-        // This agent never issues a cursor, so a cursor names no page to resume.
+        // This agent never issues a cursor, so any cursor supplied names a page
+        // that cannot exist.
+        if request.cursor.is_some() {
+            return Err(AcpError::new(
+                INVALID_PARAMS,
+                "session/list cursor is invalid: this agent issues no cursors",
+            ));
+        }
         Ok(ListSessionsResponse::new(
             self.runtime.sessions.list(request.cwd.as_deref()).await,
         ))
@@ -162,11 +169,10 @@ impl Agent {
                 "the session has an active turn; cancel it before deleting",
             ));
         }
-        let removed = self.runtime.sessions.remove(&request.session_id).await;
+        // Deleting a session that is already gone succeeds silently, as ACP
+        // defines; there is nothing left to remove.
+        self.runtime.sessions.remove(&request.session_id).await;
         self.unwatch_jobs(&request.session_id);
-        if !removed {
-            return Err(session_not_found(&request.session_id));
-        }
         Ok(())
     }
 
@@ -477,6 +483,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn list_rejects_a_cursor_it_never_issued() {
+        let _home = home();
+        let agent = agent(scripted(vec![]));
+        initialize(&agent).await;
+
+        let error = error_of(
+            agent
+                .handle(request(SESSION_LIST, json!({ "cursor": "page-2" })))
+                .await,
+        );
+        assert_eq!(i32::from(error.code), INVALID_PARAMS);
+    }
+
+    #[tokio::test]
     async fn session_new_works_where_the_client_said_to() {
         let agent = agent(scripted(vec![]));
         initialize(&agent).await;
@@ -606,6 +626,7 @@ mod tests {
                 .await,
         );
         assert_eq!(i32::from(error.code), SESSION_NOT_FOUND);
+        assert_eq!(error.data, Some(json!({ "sessionId": "missing" })));
     }
 
     #[tokio::test]
@@ -627,19 +648,20 @@ mod tests {
 
     #[tokio::test]
     async fn close_and_delete_deregister_the_session() {
+        let _home = home();
         let agent = agent(scripted(vec![]));
         initialize(&agent).await;
-        let session_id = new_session(&agent).await;
+        let session_id = new_session_in(&agent, "").await;
 
-        let reply = agent
-            .handle(request(
-                SESSION_CLOSE,
-                json!({ "sessionId": session_id.0.as_ref() }),
-            ))
-            .await;
-        assert!(matches!(reply.inner(), Response::Result { .. }));
-
-        let error = error_of(
+        result_of(
+            agent
+                .handle(request(
+                    SESSION_CLOSE,
+                    json!({ "sessionId": session_id.0.as_ref() }),
+                ))
+                .await,
+        );
+        result_of(
             agent
                 .handle(request(
                     SESSION_DELETE,
@@ -647,7 +669,46 @@ mod tests {
                 ))
                 .await,
         );
-        assert_eq!(i32::from(error.code), SESSION_NOT_FOUND);
+
+        let listed = result_of(agent.handle(request(SESSION_LIST, json!({}))).await);
+        assert!(
+            listed["sessions"].as_array().is_some_and(|all| all
+                .iter()
+                .all(|info| info["sessionId"] != json!(session_id.0.as_ref()))),
+            "the deleted session is gone from the listing"
+        );
+    }
+
+    #[tokio::test]
+    async fn deleting_an_unknown_session_succeeds_silently() {
+        let _home = home();
+        let agent = agent(scripted(vec![]));
+        initialize(&agent).await;
+
+        result_of(
+            agent
+                .handle(request(SESSION_DELETE, json!({ "sessionId": "missing" })))
+                .await,
+        );
+    }
+
+    #[tokio::test]
+    async fn deleting_a_session_twice_succeeds() {
+        let _home = home();
+        let agent = agent(scripted(vec![]));
+        initialize(&agent).await;
+        let session_id = new_session_in(&agent, "").await;
+
+        for _ in 0..2 {
+            result_of(
+                agent
+                    .handle(request(
+                        SESSION_DELETE,
+                        json!({ "sessionId": session_id.0.as_ref() }),
+                    ))
+                    .await,
+            );
+        }
     }
 
     #[tokio::test]
@@ -925,6 +986,7 @@ mod tests {
                 .await,
         );
         assert_eq!(i32::from(error.code), SESSION_NOT_FOUND);
+        assert_eq!(error.data, Some(json!({ "sessionId": "missing" })));
     }
 
     #[tokio::test]
