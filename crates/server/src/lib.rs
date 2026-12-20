@@ -21,8 +21,9 @@
 //!   call runs unless the tool itself refuses it. Full access adds no command
 //!   policy either: `shell` runs the command as written, and the operating
 //!   system's own permissions are what remain.
-//! - Text-only prompts — non-text content blocks are rejected with
-//!   `INVALID_PARAMS`, matching the declared prompt capabilities.
+//! - Prompts accept text, resource links and images; audio and embedded
+//!   resources are rejected with `INVALID_PARAMS`, matching the declared
+//!   prompt capabilities.
 //!
 //! What a host supplies and what it does not:
 //!
