@@ -5,12 +5,11 @@
 //!
 //! # Code allocation
 //!
-//! SrudAgent's custom codes live in the JSON-RPC implementation-defined
-//! range `-32001`..`-32005`, skipping `-32002`. `agent-client-protocol-schema`
-//! 1.9.1's `ErrorCode` enum already claims `-32000` (auth required) and
-//! `-32002` (resource not found), so the custom range avoids both: returning
-//! `-32002` would be parsed by an ACP-aware client as `ResourceNotFound`.
-//! Auth-required needs no custom code — reuse the upstream `-32000`.
+//! Standard ACP errors reuse the upstream `ErrorCode` values: `-32002`
+//! (`ResourceNotFound`) for a session that does not exist and `-32000`
+//! (`AuthRequired`) for authentication. SrudAgent's own codes live in the
+//! JSON-RPC implementation-defined range `-32003`..`-32005`, avoiding the
+//! upstream values `-32000` and `-32002`.
 
 /// Parse error: the payload was not valid JSON.
 pub const PARSE_ERROR: i32 = -32700;
@@ -25,7 +24,10 @@ pub const INVALID_PARAMS: i32 = -32602;
 pub const INTERNAL_ERROR: i32 = -32603;
 
 /// Session not found: the `sessionId` does not exist.
-pub const SESSION_NOT_FOUND: i32 = -32001;
+///
+/// Reuses ACP's `ResourceNotFound` code; the error data carries the requested
+/// ID under `sessionId`.
+pub const SESSION_NOT_FOUND: i32 = -32002;
 /// Turn not found: `session/cancel` referenced a turn that is not active
 /// (matched via `_meta.srud.turnId`).
 ///
@@ -41,12 +43,7 @@ pub const CONFIG_ERROR: i32 = -32005;
 pub const AUTH_REQUIRED: i32 = -32000;
 
 /// The set of SrudAgent custom codes, for collision checks.
-pub const SRUD_CUSTOM_CODES: &[i32] = &[
-    SESSION_NOT_FOUND,
-    TURN_NOT_FOUND,
-    SESSION_BUSY,
-    CONFIG_ERROR,
-];
+pub const SRUD_CUSTOM_CODES: &[i32] = &[TURN_NOT_FOUND, SESSION_BUSY, CONFIG_ERROR];
 
 #[cfg(test)]
 mod tests {
@@ -75,6 +72,14 @@ mod tests {
                 "code {code} parses as {parsed:?}, not Other"
             );
         }
+    }
+
+    #[test]
+    fn session_not_found_uses_the_acp_resource_not_found_code() {
+        assert!(matches!(
+            ErrorCode::from(SESSION_NOT_FOUND),
+            ErrorCode::ResourceNotFound
+        ));
     }
 
     #[test]

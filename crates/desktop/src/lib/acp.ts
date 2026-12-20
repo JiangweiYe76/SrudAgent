@@ -78,10 +78,10 @@ export function isTauri(): boolean {
   return '__TAURI_INTERNALS__' in window;
 }
 
-// The agent's code for a session it does not have. Not a fault: a client asking
-// for one is out of date rather than broken, and the two are told apart by what
-// the caller should do about it.
-export const SESSION_NOT_FOUND = -32001;
+// The ACP code for a resource the agent does not have. Not a fault: a client
+// asking for a session that is gone is out of date rather than broken, and the
+// two are told apart by what the caller should do about it.
+export const SESSION_NOT_FOUND = -32002;
 
 // The agent's notification for a session's MCP connection state. Not a
 // `session/update`: it carries no transcript item and is never numbered.

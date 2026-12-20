@@ -393,6 +393,10 @@ mod tests {
         );
 
         assert_eq!(i32::from(error.code), SESSION_NOT_FOUND);
+        assert_eq!(
+            error.data,
+            Some(json!({ "sessionId": "00000000-0000-4000-8000-000000000000" }))
+        );
     }
 
     #[tokio::test]

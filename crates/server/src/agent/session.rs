@@ -606,6 +606,7 @@ mod tests {
                 .await,
         );
         assert_eq!(i32::from(error.code), SESSION_NOT_FOUND);
+        assert_eq!(error.data, Some(json!({ "sessionId": "missing" })));
     }
 
     #[tokio::test]
@@ -925,6 +926,7 @@ mod tests {
                 .await,
         );
         assert_eq!(i32::from(error.code), SESSION_NOT_FOUND);
+        assert_eq!(error.data, Some(json!({ "sessionId": "missing" })));
     }
 
     #[tokio::test]
