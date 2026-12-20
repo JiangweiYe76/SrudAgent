@@ -58,11 +58,11 @@ function turn(): Turn {
   };
 }
 
-function render(turns: Turn[]): void {
+async function render(turns: Turn[]): Promise<void> {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
-  act(() => {
+  await act(async () => {
     root.render(<MessageList reopening={false} turns={turns} />);
   });
 }
@@ -98,7 +98,8 @@ async function clickCopy(): Promise<void> {
   });
 }
 
-beforeAll(() => {
+beforeAll(async () => {
+  await import('./Markdown');
   (
     globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
   ).IS_REACT_ACT_ENVIRONMENT = true;
@@ -122,8 +123,8 @@ afterEach(() => {
 });
 
 describe('the message context menu', () => {
-  it('opens on a user message and cancels the webview menu', () => {
-    render([turn()]);
+  it('opens on a user message and cancels the webview menu', async () => {
+    await render([turn()]);
     const bubble = container.querySelector<HTMLElement>('.bg-user-bubble')!;
 
     const event = rightClick(bubble);
@@ -134,7 +135,7 @@ describe('the message context menu', () => {
   });
 
   it('copies the model message it was opened on', async () => {
-    render([turn()]);
+    await render([turn()]);
     rightClick(container.querySelector('.message-markdown')!);
 
     await clickCopy();
@@ -147,7 +148,7 @@ describe('the message context menu', () => {
   });
 
   it('copies the selection when the reader had picked one out', async () => {
-    render([turn()]);
+    await render([turn()]);
     const paragraph = container.querySelector('.message-markdown p')!;
     const range = document.createRange();
     range.selectNodeContents(paragraph);
@@ -162,7 +163,7 @@ describe('the message context menu', () => {
   });
 
   it('copies the selected phrase rather than the whole message', async () => {
-    render([turn()]);
+    await render([turn()]);
     const text = container.querySelector('.message-markdown p')!.textContent!;
     const from = text.indexOf('greeting');
     const range = document.createRange();
@@ -189,7 +190,7 @@ describe('the message context menu', () => {
       ...turn(),
       steps: [{ id: 's1', assistantText: '$$\nE = mc^2\n$$', toolCalls: [] }],
     };
-    render([formula]);
+    await render([formula]);
     const math = container.querySelector('[data-md-math]')!;
     const range = document.createRange();
     range.selectNodeContents(math);
@@ -210,7 +211,7 @@ describe('the message context menu', () => {
         { id: 's1', assistantText: 'Use $E = mc^2$ here.', toolCalls: [] },
       ],
     };
-    render([formula]);
+    await render([formula]);
     const math = container.querySelector('[data-md-math]')!;
     // A real drag lands on the text KaTeX generated, not on the wrapper, so only
     // the formula's own source range can carry the delimiters back out.
@@ -233,7 +234,7 @@ describe('the message context menu', () => {
       ...turn(),
       steps: [{ id: 's1', assistantText: '$$E = mc^2$$', toolCalls: [] }],
     };
-    render([formula]);
+    await render([formula]);
     const math = container.querySelector('[data-md-math]')!;
     const range = document.createRange();
     range.selectNodeContents(math);
@@ -245,14 +246,14 @@ describe('the message context menu', () => {
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith('$$E = mc^2$$');
   });
 
-  it('gives the copy event the markdown source of a selected formula', () => {
+  it('gives the copy event the markdown source of a selected formula', async () => {
     const restoreCopy = preserveMarkdownWhenCopying();
     try {
       const formula: Turn = {
         ...turn(),
         steps: [{ id: 's1', assistantText: '$$\nE = mc^2\n$$', toolCalls: [] }],
       };
-      render([formula]);
+      await render([formula]);
       const math = container.querySelector('[data-md-math]')!;
       const range = document.createRange();
       range.selectNodeContents(math);
@@ -279,7 +280,7 @@ describe('the message context menu', () => {
         ...turn(),
         steps: [{ id: 's1', assistantText: '$$\nE = mc^2\n$$', toolCalls: [] }],
       };
-      render([formula]);
+      await render([formula]);
       const math = container.querySelector('[data-md-math]')!;
       const range = document.createRange();
       range.selectNodeContents(math);
@@ -306,10 +307,10 @@ describe('the message context menu', () => {
     }
   });
 
-  it('leaves reasoning outside the menu', () => {
+  it('leaves reasoning outside the menu', async () => {
     // Thinking is the model working things out, not the answer a reader would
     // quote.
-    render([turn()]);
+    await render([turn()]);
     const thinking = [...container.querySelectorAll('button')].find((button) =>
       button.textContent?.includes('Thinking'),
     )!;
@@ -319,8 +320,8 @@ describe('the message context menu', () => {
     expect(menu()).toBeNull();
   });
 
-  it('leaves tool calls outside the menu', () => {
-    render([turn()]);
+  it('leaves tool calls outside the menu', async () => {
+    await render([turn()]);
     const call = [...container.querySelectorAll('button')].find((button) =>
       button.textContent?.includes('read'),
     )!;
@@ -330,18 +331,18 @@ describe('the message context menu', () => {
     expect(menu()).toBeNull();
   });
 
-  it('does not paint Copy as hovered before the pointer reaches it', () => {
+  it('does not paint Copy as hovered before the pointer reaches it', async () => {
     // The menu opens where the pointer already is, in the padding above the
     // item. Focusing the item on mount would paint it as hovered before the
     // pointer reached it.
-    render([turn()]);
+    await render([turn()]);
     rightClick(container.querySelector('.bg-user-bubble')!);
 
     expect(document.activeElement).not.toBe(copyItem());
   });
 
-  it('closes on Escape', () => {
-    render([turn()]);
+  it('closes on Escape', async () => {
+    await render([turn()]);
     rightClick(container.querySelector('.bg-user-bubble')!);
 
     // Radix listens on the document rather than the window.
@@ -353,7 +354,7 @@ describe('the message context menu', () => {
   });
 
   it('closes when the pointer goes down anywhere else', async () => {
-    render([turn()]);
+    await render([turn()]);
     rightClick(container.querySelector('.bg-user-bubble')!);
 
     // Radix arms the outside-pointer listener on the next tick, so that the
@@ -371,8 +372,8 @@ describe('the message context menu', () => {
     expect(menu()).toBeNull();
   });
 
-  it('closes when the transcript scrolls under it', () => {
-    render([turn()]);
+  it('closes when the transcript scrolls under it', async () => {
+    await render([turn()]);
     rightClick(container.querySelector('.bg-user-bubble')!);
 
     act(() => {

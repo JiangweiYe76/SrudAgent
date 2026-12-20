@@ -29,6 +29,7 @@ import { directImageSrc, markdownImageSrc } from '@/lib/markdownImages';
 import { t } from '@/lib/i18n';
 import { Mermaid } from '@/components/Mermaid';
 import { CodeBlockBar } from '@/components/CodeBlockBar';
+import { ImageBase } from '@/components/markdownImageBase';
 import { externalUrl, openExternal } from '@/lib/links';
 import { cn } from '@/lib/utils';
 // The stylesheet has to come from the KaTeX release `rehype-katex` renders
@@ -163,31 +164,6 @@ function Link({
       {children}
     </a>
   );
-}
-
-/**
- * The directory a message's relative image paths resolve against.
- *
- * How a session works in one directory and an answer may name a file in it. It
- * travels on context because the Markdown components are built once, at module
- * scope, rather than per render — see `Streaming` for why that matters.
- */
-const ImageBase = createContext<string | null>(null);
-
-/**
- * Supplies the directory Markdown image paths resolve against.
- *
- * `null` — the default — renders only remote and inline images, which is right
- * for text that is not part of a session.
- */
-export function MarkdownImageBase({
-  base,
-  children,
-}: {
-  base: string | null;
-  children: ReactNode;
-}) {
-  return <ImageBase.Provider value={base}>{children}</ImageBase.Provider>;
 }
 
 /**

@@ -10,7 +10,7 @@ import {
   type SkillInfo,
 } from '@/lib/skills';
 import { Modal, ModalContent } from '@/components/ui/modal';
-import { Markdown } from '@/components/Markdown';
+import { Markdown } from '@/components/MarkdownLazy';
 
 interface SkillsModalProps {
   open: boolean;
