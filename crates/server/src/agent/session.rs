@@ -115,7 +115,14 @@ impl Agent {
                 "session/list cwd must be an absolute path",
             ));
         }
-        // This agent never issues a cursor, so a cursor names no page to resume.
+        // This agent never issues a cursor, so any cursor supplied names a page
+        // that cannot exist.
+        if request.cursor.is_some() {
+            return Err(AcpError::new(
+                INVALID_PARAMS,
+                "session/list cursor is invalid: this agent issues no cursors",
+            ));
+        }
         Ok(ListSessionsResponse::new(
             self.runtime.sessions.list(request.cwd.as_deref()).await,
         ))
@@ -470,6 +477,20 @@ mod tests {
         let error = error_of(
             agent
                 .handle(request(SESSION_LIST, json!({ "cwd": "relative/dir" })))
+                .await,
+        );
+        assert_eq!(i32::from(error.code), INVALID_PARAMS);
+    }
+
+    #[tokio::test]
+    async fn list_rejects_a_cursor_it_never_issued() {
+        let _home = home();
+        let agent = agent(scripted(vec![]));
+        initialize(&agent).await;
+
+        let error = error_of(
+            agent
+                .handle(request(SESSION_LIST, json!({ "cursor": "page-2" })))
                 .await,
         );
         assert_eq!(i32::from(error.code), INVALID_PARAMS);
