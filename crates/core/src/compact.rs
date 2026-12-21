@@ -119,7 +119,7 @@ pub async fn compact(
         return Err(CompactError::Busy);
     }
 
-    let (request, model_label) = {
+    let (request, model_label, sandbox) = {
         let state = session.state();
         if state.is_empty() {
             return Err(CompactError::EmptyHistory);
@@ -128,6 +128,7 @@ pub async fn compact(
         (
             prompt::build_prompt(&state, tools.definitions(), instruction),
             state.model_label().map(str::to_owned),
+            session.sandbox(),
         )
     };
 
@@ -160,7 +161,7 @@ pub async fn compact(
         .await?;
 
     session.state().replace_history(vec![
-        context::item(session.cwd(), model_label.as_deref()),
+        context::item(session.cwd(), model_label.as_deref(), sandbox),
         context::summary_item(&summary),
     ]);
     session.forget_last_prompt();
@@ -199,7 +200,11 @@ mod tests {
         let session = Session::new("/work/ws");
         {
             let mut state = session.state();
-            state.push(context::item(session.cwd(), Some("Acme / Fast")));
+            state.push(context::item(
+                session.cwd(),
+                Some("Acme / Fast"),
+                session.sandbox(),
+            ));
             state.push(ResponseItem::user("fix the parser"));
             state.push(ResponseItem::assistant("on it"));
         }

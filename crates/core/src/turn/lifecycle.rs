@@ -7,6 +7,7 @@ use crate::session::Session;
 use crate::session_log::{RecordError, SessionLog};
 use crate::tools::ToolRegistry;
 use crate::types::{Event, EventSink, ResponseItem, TurnEndReason, TurnInput};
+use srud_sandbox::SandboxLevel;
 
 use super::drive::drive;
 use super::instructions;
@@ -127,7 +128,8 @@ pub async fn run_turn_with(
     // The sandbox level is read once, at the turn's start. A setting changed
     // while this turn is running applies to the next one, so every tool call in
     // this turn runs under the same boundary.
-    let sandbox = journal.session().sandbox().policy(journal.session().cwd());
+    let sandbox_level = journal.session().sandbox();
+    let sandbox = sandbox_level.policy(journal.session().cwd());
 
     // The instruction is chosen here and handed down, rather than rebuilt inside
     // `drive`, so the instruction recorded and the instruction sent are rendered
@@ -174,7 +176,7 @@ pub async fn run_turn_with(
     // was rendered from, so its first turn takes the current render as the
     // baseline rather than reporting every block as new.
     let now = Local::now();
-    let (previous, previous_model, last_time) = {
+    let (previous, previous_model, previous_sandbox, last_time) = {
         let state = journal.session().state();
         (
             state.sections().map(<[_]>::to_vec),
@@ -182,6 +184,7 @@ pub async fn run_turn_with(
                 .model_label()
                 .map(str::to_owned)
                 .or_else(|| context::last_model(state.history())),
+            context::last_sandbox(state.history()),
             context::last_time(state.history()),
         )
     };
@@ -194,6 +197,11 @@ pub async fn run_turn_with(
                 name: current.to_owned(),
             });
         }
+    }
+    if previous_sandbox.unwrap_or(sandbox_level) != sandbox_level {
+        changes.push(prompt::ContextChange::SandboxChanged {
+            mode: sandbox_level,
+        });
     }
     {
         let mut state = journal.session().state();
@@ -210,7 +218,7 @@ pub async fn run_turn_with(
     } else {
         match opening {
             Some(_) => reopen(&journal).await.map(|()| Opened::Answered),
-            None => open(&journal, &input, &changes, model)
+            None => open(&journal, &input, &changes, model, sandbox_level)
                 .await
                 .map(|()| Opened::Answered),
         }
@@ -333,6 +341,7 @@ async fn open(
     input: &TurnInput,
     changes: &[prompt::ContextChange],
     model: Option<&str>,
+    sandbox: SandboxLevel,
 ) -> Result<(), RecordError> {
     journal.open_turn().await?;
 
@@ -342,7 +351,11 @@ async fn open(
     // began rather than the time of the turn being answered. No event is emitted
     // for it: it is context, not something the user said.
     if journal.session().state().is_empty() {
-        record_context(journal, context::item(journal.session().cwd(), model)).await?;
+        record_context(
+            journal,
+            context::item(journal.session().cwd(), model, sandbox),
+        )
+        .await?;
     } else if !changes.is_empty() {
         // What the settled instruction no longer describes is recorded ahead of
         // the input it applies to, and only when something moved: a block saying

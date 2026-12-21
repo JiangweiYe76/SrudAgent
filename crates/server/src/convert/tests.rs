@@ -145,7 +145,11 @@ fn a_replayed_context_block_is_shown_too() {
     let event = SessionEvent::item(
         TurnId(1),
         None,
-        srud_core::context::item(std::path::Path::new("/w"), None),
+        srud_core::context::item(
+            std::path::Path::new("/w"),
+            None,
+            srud_core::SandboxLevel::default(),
+        ),
     );
 
     let n = replay_notification(

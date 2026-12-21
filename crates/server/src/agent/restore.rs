@@ -282,7 +282,11 @@ mod tests {
             &[
                 // The env-context block the first turn recorded: it is part of
                 // what the model saw, so it comes back with it.
-                srud_core::context::item(std::path::Path::new(&cwd), None),
+                srud_core::context::item(
+                    std::path::Path::new(&cwd),
+                    None,
+                    srud_core::SandboxLevel::default(),
+                ),
                 srud_core::types::ResponseItem::user("first question"),
                 srud_core::types::ResponseItem::assistant("first answer"),
             ]

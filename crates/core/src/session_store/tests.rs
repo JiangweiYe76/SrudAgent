@@ -680,7 +680,11 @@ fn the_env_context_block_survives_a_discard() {
         SessionEvent::item(
             first,
             None,
-            crate::context::item(std::path::Path::new("/w"), None),
+            crate::context::item(
+                std::path::Path::new("/w"),
+                None,
+                crate::SandboxLevel::default(),
+            ),
         ),
         said(first, "hello"),
         answered(first, "a discarded answer"),
@@ -879,7 +883,11 @@ fn the_conversation_carries_the_context_block_and_the_reasoning() {
         SessionEvent::item(
             turn_id,
             None,
-            crate::context::item(std::path::Path::new("/w"), None),
+            crate::context::item(
+                std::path::Path::new("/w"),
+                None,
+                crate::SandboxLevel::default(),
+            ),
         ),
         said(turn_id, "hello"),
         SessionEvent::item(

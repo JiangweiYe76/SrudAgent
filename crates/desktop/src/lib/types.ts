@@ -89,6 +89,7 @@ export interface SandboxModeOptions {
 export const DEFAULT_SANDBOX_MODE: SandboxModeOptions = {
   currentValue: 'workspace-write',
   choices: [
+    { value: 'read-only', name: 'Read only' },
     { value: 'workspace-write', name: 'Workspace write' },
     { value: 'full-access', name: 'Full access' },
   ],

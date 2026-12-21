@@ -20,6 +20,16 @@ const FULL_ACCESS: SandboxModeOptions = {
 const WORKSPACE_WRITE: SandboxModeOptions = {
   currentValue: 'workspace-write',
   choices: [
+    { value: 'read-only', name: 'Read only' },
+    { value: 'workspace-write', name: 'Workspace write' },
+    { value: 'full-access', name: 'Full access' },
+  ],
+};
+
+const READ_ONLY: SandboxModeOptions = {
+  currentValue: 'read-only',
+  choices: [
+    { value: 'read-only', name: 'Read only' },
     { value: 'workspace-write', name: 'Workspace write' },
     { value: 'full-access', name: 'Full access' },
   ],
@@ -65,6 +75,13 @@ describe('SandboxModeSelect', () => {
     mount();
     render(WORKSPACE_WRITE);
     expect(trigger()?.textContent).toBe('Workspace write');
+    expect(trigger()?.className).not.toContain('text-destructive');
+  });
+
+  it('shows read only without the destructive colour', () => {
+    mount();
+    render(READ_ONLY);
+    expect(trigger()?.textContent).toBe('Read only');
     expect(trigger()?.className).not.toContain('text-destructive');
   });
 
