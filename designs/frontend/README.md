@@ -77,7 +77,7 @@ A turn created by `sendTurn` exists locally before the request leaves, so the UI
 - **Rename**: `renameSession` calls `_srud/unstable/session/set_title` and updates the title from the reply.
 - **Fork**: `forkSession` calls `_srud/unstable/session/fork`, then opens the returned session id with `session/load`.
 - **Delete**: `deleteSession` keeps the row in `deletingIds` until the agent confirms; a refusal leaves the row and shows an error.
-- **Sandbox**: switching to `full-access` passes through `FullAccessModal`; both modes call `session/set_mode`.
+- **Sandbox**: switching to `full-access` passes through `FullAccessModal`; every mode calls `session/set_mode`.
 - **Workspace**: a draft may choose a directory through the native dialog (`WorkspaceSelect`); the choice is fixed once the session is created.
 
 ## 5. Replay, sequencing, and recovery

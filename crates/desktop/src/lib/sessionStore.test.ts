@@ -2704,6 +2704,7 @@ function sandboxModes(currentModeId = 'workspace-write') {
   return {
     currentModeId,
     availableModes: [
+      { id: 'read-only', name: 'Read only' },
       { id: 'workspace-write', name: 'Workspace write' },
       { id: 'full-access', name: 'Full access' },
     ],
@@ -3718,5 +3719,40 @@ describe('sessionStore sandbox mode', () => {
 
     expect(active().sandboxMode?.currentValue).toBe('full-access');
     expect(calls).toContain('session/set_mode');
+  });
+
+  it('applies a draft read-only mode when the first prompt creates the session', async () => {
+    const { useSessionStore, active, calls, waitForBackend } = await boot({
+      newModes: sandboxModes(),
+    });
+
+    useSessionStore.getState().setSandboxMode('read-only');
+    expect(active().sandboxMode?.currentValue).toBe('read-only');
+
+    useSessionStore.getState().sendTurn('hi');
+    await waitForBackend();
+
+    expect(active().sandboxMode?.currentValue).toBe('read-only');
+    expect(calls).toContain('session/set_mode');
+  });
+
+  it('switches an established session to read-only and back to workspace write', async () => {
+    const { useSessionStore, active, calls, waitForBackend } = await boot({
+      newModes: sandboxModes(),
+    });
+    useSessionStore.getState().sendTurn('hi');
+    await waitForBackend();
+    expect(active().backendId).not.toBeNull();
+
+    useSessionStore.getState().setSandboxMode('read-only');
+    await vi.waitFor(() => {
+      expect(active().sandboxMode?.currentValue).toBe('read-only');
+    });
+
+    useSessionStore.getState().setSandboxMode('workspace-write');
+    await vi.waitFor(() => {
+      expect(active().sandboxMode?.currentValue).toBe('workspace-write');
+    });
+    expect(calls.filter((call) => call === 'session/set_mode')).toHaveLength(2);
   });
 });

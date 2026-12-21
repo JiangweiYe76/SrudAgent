@@ -96,6 +96,7 @@ const en = {
   'context.jobFallback': 'Job',
   'context.workspace': 'Workspace',
   'context.model': 'Model',
+  'context.sandbox': 'Sandbox',
   'context.time': 'Time',
   'context.skillAdded': 'Skill added',
   'context.skillRemoved': 'Skill removed',

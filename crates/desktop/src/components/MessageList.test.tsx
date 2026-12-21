@@ -388,7 +388,7 @@ describe('following the bottom while streaming', () => {
 
   it('names the model in the opening context block', () => {
     const text =
-      '<env-context>\n  <cwd>/work</cwd>\n  <model>Acme / Fast</model>\n  <date>2026-10-02 14:35</date>\n</env-context>';
+      '<env-context>\n  <cwd>/work</cwd>\n  <model>Acme / Fast</model>\n  <sandbox>workspace-write</sandbox>\n  <date>2026-10-02 14:35</date>\n</env-context>';
     const container = render([
       turn({
         id: 't1',
@@ -405,6 +405,8 @@ describe('following the bottom while streaming', () => {
 
     expect(container.textContent).toContain('Model');
     expect(container.textContent).toContain('Acme / Fast');
+    expect(container.textContent).toContain('Sandbox');
+    expect(container.textContent).toContain('workspace-write');
     expect(container.textContent).not.toContain('<model>');
   });
 
@@ -428,6 +430,28 @@ describe('following the bottom while streaming', () => {
     expect(container.textContent).toContain('Model');
     expect(container.textContent).toContain('Acme / Slow');
     expect(container.textContent).not.toContain('<model>');
+  });
+
+  it('reports a sandbox switch as an environment update', () => {
+    const text =
+      '<env-context-update>\n  <sandbox>read-only</sandbox>\n</env-context-update>';
+    const container = render([
+      turn({
+        id: 't1',
+        contextBlocks: [{ kind: 'update', text }],
+      }),
+    ]);
+
+    const trigger = [...container.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('Environment update'),
+    );
+    act(() => {
+      trigger?.click();
+    });
+
+    expect(container.textContent).toContain('Sandbox');
+    expect(container.textContent).toContain('read-only');
+    expect(container.textContent).not.toContain('<sandbox>');
   });
 
   it('never leaves the reader above the bottom while they are following', () => {

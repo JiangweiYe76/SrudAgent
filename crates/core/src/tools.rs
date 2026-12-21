@@ -22,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 
 use serde::{Deserialize, Serialize};
 
-use srud_sandbox::SandboxPolicy;
+use srud_sandbox::{SandboxMode, SandboxPolicy};
 
 use crate::jobs::JobBoard;
 
@@ -141,6 +141,15 @@ pub(crate) fn denied_write(ctx: &ToolContext, path: &Path) -> Option<String> {
         return None;
     }
     let shown = path.display();
+    if policy.mode == SandboxMode::ReadOnly {
+        return Some(failure_text(
+            format!("Cannot write {shown}: this session is read-only."),
+            Some(
+                "Nothing was written. Ask the user to switch the session's sandbox mode \
+                 to workspace write or full access to allow writes.",
+            ),
+        ));
+    }
     Some(failure_text(
         format!("Cannot write {shown}: it is outside this session's writable roots."),
         Some(
@@ -784,6 +793,22 @@ mod tests {
             .expect("registered");
         assert_eq!(outcome.output, "hi");
         assert!(!outcome.is_error);
+    }
+
+    #[test]
+    fn a_read_only_session_says_writes_are_disabled() {
+        let ctx = ToolContext {
+            sandbox: crate::SandboxLevel::ReadOnly.policy(Path::new("workspace")),
+            ..ctx()
+        };
+        let message =
+            denied_write(&ctx, Path::new("workspace/file.txt")).expect("writes are refused");
+
+        assert!(message.contains("read-only"), "{message}");
+        assert!(
+            message.contains("switch the session's sandbox mode"),
+            "{message}"
+        );
     }
 
     #[tokio::test]

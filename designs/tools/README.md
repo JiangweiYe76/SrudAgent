@@ -30,12 +30,12 @@ Conventions:
 - `failure_text(message, hint)` prefixes `[tool error]` and appends an optional hint paragraph. The prefix is the only way the model sees a failure, since providers carry tool output as a string.
 - `stopped(hint)` is the failure returned when the turn is cancelled mid-call.
 - `resolve(ctx, path)` anchors relative paths to `ctx.cwd`.
-- `denied_write(ctx, path)` refuses writes outside the bounded sandbox roots with a fixed message.
+- `denied_write(ctx, path)` refuses writes the bounded sandbox does not allow. A read-only session gets a message naming the mode and asking the user to switch modes; a workspace-write session gets the writable-roots message.
 - `LenientBool` accepts `"true"`/`"false"` strings at deserialization while the schema still declares `boolean`.
 
 ## 2. Registry, sources, and policy
 
-`ToolRegistry` stores tools by model-visible name in sorted order. `register` refuses duplicates; `definitions()` returns schema entries sorted by name; `dispatch` looks up the tool, runs `validate`, then `call`.
+`ToolRegistry` stores tools by model-visible name in sorted order. `register` refuses duplicates; `definitions()` returns schema entries sorted by name; `dispatch` looks up the tool, runs `validate`, then `call`. The offered set does not change with the sandbox mode; write tools stay visible and are refused at execution time.
 
 Each registration records a `ToolSource` and a `Risk`:
 

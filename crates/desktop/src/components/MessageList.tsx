@@ -301,10 +301,14 @@ function contextRows(block: ContextBlock): ContextRow[] {
   if (block.kind === 'context') {
     const cwd = /<cwd>([\s\S]*?)<\/cwd>/.exec(block.text)?.[1]?.trim();
     const model = /<model>([\s\S]*?)<\/model>/.exec(block.text)?.[1]?.trim();
+    const sandbox = /<sandbox>([\s\S]*?)<\/sandbox>/
+      .exec(block.text)?.[1]
+      ?.trim();
     const date = /<date>([\s\S]*?)<\/date>/.exec(block.text)?.[1]?.trim();
     const rows: ContextRow[] = [];
     if (cwd) rows.push({ label: t('context.workspace'), value: cwd });
     if (model) rows.push({ label: t('context.model'), value: model });
+    if (sandbox) rows.push({ label: t('context.sandbox'), value: sandbox });
     if (date) rows.push({ label: t('context.time'), value: date });
     return rows;
   }
@@ -329,18 +333,20 @@ function contextRows(block: ContextBlock): ContextRow[] {
 
   const rows: ContextRow[] = [];
   const tags =
-    /<(date|model|skill-added|skill-removed|server-added|server-removed)>([\s\S]*?)<\/\1>/g;
+    /<(date|model|sandbox|skill-added|skill-removed|server-added|server-removed)>([\s\S]*?)<\/\1>/g;
   for (const match of block.text.matchAll(tags)) {
     const [, tag, raw] = match;
-    // A date or a model is the whole value; a name is what precedes the first
-    // colon, since the notes follow it.
+    // A date, a model, or a sandbox mode is the whole value; a name is what
+    // precedes the first colon, since the notes follow it.
     const value =
-      tag === 'date' || tag === 'model'
+      tag === 'date' || tag === 'model' || tag === 'sandbox'
         ? raw.trim()
         : raw.split('\n')[0].split(':')[0].trim();
     if (!value) continue;
     if (tag === 'date') rows.push({ label: t('context.time'), value });
     else if (tag === 'model') rows.push({ label: t('context.model'), value });
+    else if (tag === 'sandbox')
+      rows.push({ label: t('context.sandbox'), value });
     else if (tag === 'skill-added')
       rows.push({ label: t('context.skillAdded'), value });
     else if (tag === 'skill-removed')

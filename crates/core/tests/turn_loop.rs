@@ -1406,7 +1406,7 @@ async fn a_turn_that_opens_on_an_answered_message_keeps_what_the_last_one_wrote_
     assert_eq!(
         session.state().history(),
         &[
-            srud_core::context::item(session.cwd(), None),
+            srud_core::context::item(session.cwd(), None, session.sandbox()),
             ResponseItem::user("hi"),
             ResponseItem::assistant("a second answer"),
         ][..],
@@ -1478,7 +1478,7 @@ async fn the_mark_a_re_answer_cuts_at_keeps_the_question() {
     assert_eq!(
         session.state().history(),
         &[
-            srud_core::context::item(session.cwd(), None),
+            srud_core::context::item(session.cwd(), None, session.sandbox()),
             ResponseItem::user("hi")
         ][..],
         "the question survives the cut, which is what lets the re-answer repeat it"
@@ -1527,7 +1527,7 @@ async fn a_re_answer_from_the_recorded_mark_asks_the_question_once() {
     assert_eq!(
         session.state().history(),
         &[
-            srud_core::context::item(session.cwd(), None),
+            srud_core::context::item(session.cwd(), None, session.sandbox()),
             ResponseItem::user("hi"),
             ResponseItem::assistant("a second answer"),
         ][..],
@@ -1574,7 +1574,11 @@ async fn a_restored_session_keeps_the_last_question() {
         srud_core::types::SessionId::new(),
         "workspace",
         vec![
-            srud_core::context::item(std::path::Path::new("workspace"), None),
+            srud_core::context::item(
+                std::path::Path::new("workspace"),
+                None,
+                srud_core::SandboxLevel::default(),
+            ),
             ResponseItem::user("hi"),
             ResponseItem::assistant("an answer"),
         ],
@@ -1592,7 +1596,11 @@ async fn a_restored_session_keeps_the_last_question() {
     assert_eq!(
         session.state().history(),
         &[
-            srud_core::context::item(std::path::Path::new("workspace"), None),
+            srud_core::context::item(
+                std::path::Path::new("workspace"),
+                None,
+                srud_core::SandboxLevel::default(),
+            ),
             ResponseItem::user("hi"),
         ][..],
         "cutting the answer leaves the question"
@@ -1631,7 +1639,7 @@ async fn a_re_answer_keeps_the_images_it_was_sent_with() {
     assert_eq!(
         session.state().history(),
         &[
-            srud_core::context::item(session.cwd(), None),
+            srud_core::context::item(session.cwd(), None, session.sandbox()),
             ResponseItem::user("look"),
             ResponseItem::Image {
                 mime: "image/png".into(),
@@ -1657,7 +1665,7 @@ async fn a_re_answer_keeps_the_images_it_was_sent_with() {
     assert_eq!(
         session.state().history(),
         &[
-            srud_core::context::item(session.cwd(), None),
+            srud_core::context::item(session.cwd(), None, session.sandbox()),
             ResponseItem::user("look"),
             ResponseItem::Image {
                 mime: "image/png".into(),
@@ -1676,7 +1684,11 @@ async fn a_restored_session_keeps_the_images_beside_the_question() {
         srud_core::types::SessionId::new(),
         "workspace",
         vec![
-            srud_core::context::item(std::path::Path::new("workspace"), None),
+            srud_core::context::item(
+                std::path::Path::new("workspace"),
+                None,
+                srud_core::SandboxLevel::default(),
+            ),
             ResponseItem::user("look"),
             ResponseItem::Image {
                 mime: "image/png".into(),
@@ -1704,6 +1716,7 @@ async fn a_restored_session_with_no_user_message_cannot_be_asked_again() {
         vec![srud_core::context::item(
             std::path::Path::new("workspace"),
             None,
+            srud_core::SandboxLevel::default(),
         )],
         None,
         srud_core::types::TurnId(1),
@@ -1768,7 +1781,7 @@ async fn a_second_re_answer_cuts_at_the_same_question() {
     assert_eq!(
         session.state().history(),
         &[
-            srud_core::context::item(session.cwd(), None),
+            srud_core::context::item(session.cwd(), None, session.sandbox()),
             ResponseItem::user("hi"),
             ResponseItem::assistant("a third answer"),
         ][..],
@@ -1832,7 +1845,7 @@ async fn a_re_answer_stopped_mid_answer_keeps_the_question() {
     assert_eq!(
         session.state().history(),
         &[
-            srud_core::context::item(session.cwd(), None),
+            srud_core::context::item(session.cwd(), None, session.sandbox()),
             ResponseItem::user("hi"),
             // Stopping ends the turn; it does not take back what the model had
             // already said before it noticed.
@@ -1937,5 +1950,163 @@ async fn a_discarded_turn_is_recorded_and_announced_before_the_new_one() {
         kinds[discard + 1],
         "turn_started",
         "the discard is written before anything the new turn records: {kinds:?}"
+    );
+}
+
+fn tools_with_write() -> ToolRegistry {
+    let mut tools = ToolRegistry::new();
+    tools
+        .register(RegisteredTool::builtin(
+            Risk::Writes,
+            Arc::new(srud_core::tools::write::WriteTool),
+        ))
+        .expect("unique name");
+    tools
+        .register(RegisteredTool::builtin(
+            Risk::ReadOnly,
+            Arc::new(Recorder0 {
+                calls: Arc::new(Mutex::new(0)),
+            }),
+        ))
+        .expect("unique name");
+    tools
+}
+
+#[tokio::test]
+async fn a_read_only_turn_keeps_write_tools_and_names_the_mode() {
+    let session = Session::with_id_and_sandbox(
+        srud_core::types::SessionId::new(),
+        "workspace",
+        srud_core::SandboxLevel::ReadOnly,
+    );
+    let log = Volatile::new();
+    let tools = tools_with_write();
+    let client = Scripted::new(vec![vec![text("read only"), done()]]);
+
+    srud_core::run_turn(
+        &session,
+        TurnInput {
+            text: "hi".into(),
+            images: Vec::new(),
+        },
+        client.as_ref(),
+        &tools,
+        &log,
+        &Recorder::default(),
+    )
+    .await
+    .expect("turn runs");
+
+    let requests = client.requests();
+    let names: Vec<&str> = requests[0]
+        .tools
+        .iter()
+        .map(|definition| definition.name.as_str())
+        .collect();
+    assert!(
+        names.contains(&"write"),
+        "a read-only session still offers the write tool: {names:?}"
+    );
+    let ModelRequestItem::Message { content, .. } = &requests[0].items[0] else {
+        panic!("expected an env-context message");
+    };
+    assert!(
+        content.contains("<sandbox>read-only</sandbox>"),
+        "the model is told the mode: {content}"
+    );
+}
+
+#[tokio::test]
+async fn switching_the_sandbox_mode_updates_the_context() {
+    let session = session();
+    let log = Volatile::new();
+    let tools = tools_with_write();
+
+    let first = Scripted::new(vec![vec![text("first"), done()]]);
+    srud_core::run_turn(
+        &session,
+        TurnInput {
+            text: "hi".into(),
+            images: Vec::new(),
+        },
+        first.as_ref(),
+        &tools,
+        &log,
+        &Recorder::default(),
+    )
+    .await
+    .expect("turn runs");
+    let first_requests = first.requests();
+    assert!(first_requests[0]
+        .tools
+        .iter()
+        .any(|definition| definition.name == "write"));
+
+    session.set_sandbox(srud_core::SandboxLevel::ReadOnly);
+    let second = Scripted::new(vec![vec![text("second"), done()]]);
+    srud_core::run_turn(
+        &session,
+        TurnInput {
+            text: "again".into(),
+            images: Vec::new(),
+        },
+        second.as_ref(),
+        &tools,
+        &log,
+        &Recorder::default(),
+    )
+    .await
+    .expect("turn runs");
+
+    let request = &second.requests()[0];
+    assert!(
+        request
+            .tools
+            .iter()
+            .any(|definition| definition.name == "write"),
+        "the tool list stays stable across mode switches"
+    );
+    assert!(
+        request.items.iter().any(|item| matches!(
+            item,
+            ModelRequestItem::Message { content, .. }
+                if content.contains("<env-context-update>")
+                    && content.contains("<sandbox>read-only</sandbox>")
+        )),
+        "the model is told the mode changed"
+    );
+
+    session.set_sandbox(srud_core::SandboxLevel::WorkspaceWrite);
+    let third = Scripted::new(vec![vec![text("third"), done()]]);
+    srud_core::run_turn(
+        &session,
+        TurnInput {
+            text: "and now".into(),
+            images: Vec::new(),
+        },
+        third.as_ref(),
+        &tools,
+        &log,
+        &Recorder::default(),
+    )
+    .await
+    .expect("turn runs");
+
+    let request = &third.requests()[0];
+    assert!(
+        request
+            .tools
+            .iter()
+            .any(|definition| definition.name == "write"),
+        "the write tool remains offered after switching back"
+    );
+    assert!(
+        request.items.iter().any(|item| matches!(
+            item,
+            ModelRequestItem::Message { content, .. }
+                if content.contains("<env-context-update>")
+                    && content.contains("<sandbox>workspace-write</sandbox>")
+        )),
+        "the model is told the mode changed back"
     );
 }

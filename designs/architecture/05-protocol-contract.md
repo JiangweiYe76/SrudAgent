@@ -44,7 +44,7 @@ The `_srud/unstable/*` methods are not advertised. A client either knows them by
 | `session/close` | `{ sessionId }` | `{}` | Interrupts and waits for an active turn, then forgets the live session; the log remains. Idempotent for unknown sessions. |
 | `session/delete` | `{ sessionId }` | `{}` | Refused with `SESSION_BUSY` while a turn is active. Removes the live entry, the log, attachments, and (when unshared) the agent-created workspace. Deleting an unknown session succeeds. |
 | `session/set_config_option` | `{ sessionId, configId, value }` | `{ configOptions }` | Sets `model` or `reasoning`. See §7. An agent constructed without a provider catalog answers `METHOD_NOT_FOUND`. |
-| `session/set_mode` | `{ sessionId, modeId }` | `{}` | Sets `workspace-write` or `full-access`; broadcasts `current_mode_update`. |
+| `session/set_mode` | `{ sessionId, modeId }` | `{}` | Sets `read-only`, `workspace-write`, or `full-access`; broadcasts `current_mode_update`. |
 
 `session/new`, `session/load`, and `session/resume` accept `_meta.srud.toolPolicy = { deny?: string[], overridable?: string[] }`. Tool ids parse as `builtin/<name>`, `mcp:<server>/<name>`, or `plugin:<plugin>/<name>` (`ToolId::from_str` in `crates/core/src/tools.rs`); an invalid id answers `INVALID_PARAMS`. A session without a policy uses the agent's policy from `tools.json`.
 
@@ -173,7 +173,7 @@ The same updates are also emitted on the `session/update` stream before the resp
 
 When no providers are configured, `configOptions` is omitted (or empty on the read method). `session/set_config_option` with an unknown `configId` answers `INVALID_PARAMS`.
 
-`modes` on the same responses: `{ currentModeId, availableModes: [{ id: "workspace-write", name, description }, { id: "full-access", name, description }] }`. The default is `workspace-write`. `session/set_mode` with an unknown or unadvertised mode answers `INVALID_PARAMS`.
+`modes` on the same responses: `{ currentModeId, availableModes: [{ id: "read-only", name, description }, { id: "workspace-write", name, description }, { id: "full-access", name, description }] }`. The default is `workspace-write`. `session/set_mode` with an unknown mode answers `INVALID_PARAMS`.
 
 ## 8. `_meta.srud`
 

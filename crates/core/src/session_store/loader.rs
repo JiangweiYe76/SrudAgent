@@ -348,7 +348,7 @@ pub(super) fn rebuild(log: &ReadLog, stopped: bool) -> Result<Loaded, LoadError>
     // went in the summary, and the model still needs to know where it works.
     if let Some(summary) = &compaction {
         history.insert(0, context::summary_item(summary));
-        history.insert(0, context::item(&cwd, None));
+        history.insert(0, context::item(&cwd, None, sandbox));
     }
     // Context blocks are part of what a client is shown: they describe the
     // session, and a transcript that dropped them would lose what the model was

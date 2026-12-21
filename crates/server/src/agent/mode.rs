@@ -1,8 +1,9 @@
 //! The sandbox mode a session runs in.
 //!
-//! Full access is the mode this build advertises. It travels as an ACP session
-//! mode rather than a config option: a mode describes what the session is, and a
-//! client that knows nothing about SrudAgent can still render and switch it.
+//! A mode travels as an ACP session mode rather than a config option: it
+//! describes what the session is, and a client that knows nothing about
+//! SrudAgent can still render and switch it. This build advertises every
+//! sandbox level: read only, workspace write, and full access.
 
 use super::{parse_params, session_not_found, Agent};
 use serde_json::Value;
@@ -18,7 +19,7 @@ impl Agent {
     /// The mode state a session is offered.
     ///
     /// `None` for a session that does not exist. The available list is the set
-    /// this build advertises: workspace write and full access.
+    /// this build advertises: read only, workspace write, and full access.
     pub(super) fn mode_state(&self, id: &SessionId) -> Option<SessionModeState> {
         let level = self.runtime.sessions.sandbox_level(id)?;
         Some(SessionModeState::new(
@@ -29,9 +30,8 @@ impl Agent {
 
     /// Switches a session's mode.
     ///
-    /// Only a mode this build advertises is accepted. A level outside the
-    /// advertised set is refused rather than silently run with a different
-    /// boundary.
+    /// Only a mode this build advertises is accepted; an unknown id is refused
+    /// rather than silently run with a different boundary.
     pub(super) async fn handle_set_mode(
         &self,
         params: Value,
@@ -43,15 +43,6 @@ impl Agent {
                 format!("unknown session mode `{}`", request.mode_id.0),
             ));
         };
-        if !available_modes()
-            .iter()
-            .any(|mode| mode.id == request.mode_id)
-        {
-            return Err(AcpError::new(
-                INVALID_PARAMS,
-                format!("session mode `{}` is not available", request.mode_id.0),
-            ));
-        }
 
         match self
             .runtime
@@ -86,18 +77,14 @@ fn available_modes() -> &'static [SessionMode] {
     // client compares ids across responses.
     static MODES: std::sync::OnceLock<Vec<SessionMode>> = std::sync::OnceLock::new();
     MODES.get_or_init(|| {
-        vec![
-            SessionMode::new(
-                SandboxLevel::WorkspaceWrite.id(),
-                SandboxLevel::WorkspaceWrite.name(),
-            )
-            .description(SandboxLevel::WorkspaceWrite.description()),
-            SessionMode::new(
-                SandboxLevel::FullAccess.id(),
-                SandboxLevel::FullAccess.name(),
-            )
-            .description(SandboxLevel::FullAccess.description()),
+        [
+            SandboxLevel::ReadOnly,
+            SandboxLevel::WorkspaceWrite,
+            SandboxLevel::FullAccess,
         ]
+        .into_iter()
+        .map(|level| SessionMode::new(level.id(), level.name()).description(level.description()))
+        .collect()
     })
 }
 
@@ -115,11 +102,13 @@ mod tests {
         let result = new_session_result(&agent).await;
 
         assert_eq!(result["modes"]["currentModeId"], "workspace-write");
-        assert_eq!(
-            result["modes"]["availableModes"][0]["id"],
-            "workspace-write"
-        );
-        assert_eq!(result["modes"]["availableModes"][1]["id"], "full-access");
+        let ids: Vec<&str> = result["modes"]["availableModes"]
+            .as_array()
+            .expect("available modes")
+            .iter()
+            .map(|mode| mode["id"].as_str().expect("mode id"))
+            .collect();
+        assert_eq!(ids, ["read-only", "workspace-write", "full-access"]);
     }
 
     #[tokio::test]
@@ -140,7 +129,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_mode_outside_the_advertised_set_is_refused() {
+    async fn read_only_is_accepted() {
+        let _home = home();
+        let agent = agent(scripted(vec![]));
+        initialize(&agent).await;
+        let session_id = new_session_result(&agent).await["sessionId"].clone();
+
+        result_of(
+            agent
+                .handle(request(
+                    SESSION_SET_MODE,
+                    serde_json::json!({ "sessionId": session_id, "modeId": "read-only" }),
+                ))
+                .await,
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unknown_mode_is_refused() {
         let _home = home();
         let agent = agent(scripted(vec![]));
         initialize(&agent).await;
@@ -150,7 +156,7 @@ mod tests {
             agent
                 .handle(request(
                     SESSION_SET_MODE,
-                    serde_json::json!({ "sessionId": session_id, "modeId": "read-only" }),
+                    serde_json::json!({ "sessionId": session_id, "modeId": "danger-full-access" }),
                 ))
                 .await,
         );

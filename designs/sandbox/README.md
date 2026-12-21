@@ -12,7 +12,7 @@ How tool execution is bounded on the host. The sandbox crate (`crates/sandbox`) 
 | `workspace-write` (default) | `Bounded(WorkspaceWrite)` | Writes allowed under the workspace and temporary roots only. |
 | `full-access` | `Unrestricted` | No OS boundary; commands run with the app's own access. |
 
-Only `workspace-write` and `full-access` are advertised as ACP session modes (`crates/server/src/agent/mode.rs`); `read-only` exists in the domain and is refused by `session/set_mode`. The level is read once per turn and every tool call in the turn uses the same `SandboxPolicy`.
+All three levels are advertised as ACP session modes (`crates/server/src/agent/mode.rs`). The level is read once per turn and every tool call in the turn uses the same `SandboxPolicy`. The tool list does not change with the mode: `write` and `edit` stay offered, and under `read-only` their execution is refused with a message naming the mode and asking the user to switch modes. The current mode is reported in the model's `<env-context>` / `<env-context-update>` blocks, and the user can switch modes from the desktop selector at any time.
 
 `BoundedPolicy::workspace_write(cwd)` builds the writable roots: the canonical `cwd`, `/tmp` when it exists, and the platform temp directory (`std::env::temp_dir()`). Existing paths are canonicalized and de-duplicated; missing candidates are skipped.
 
@@ -96,5 +96,4 @@ The sandbox is not a separate privilege boundary for MCP servers or background j
 
 - Network isolation.
 - macOS sandboxing (`seatbelt` or similar).
-- A read-only session mode on the wire (the level exists in the crate and log vocabulary but is not advertised).
 - Approval prompts before executing a command.

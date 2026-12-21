@@ -6,10 +6,11 @@
 //! by their tags rather than by where they sit in history.
 //!
 //! `<env-context>` opens the first turn with the directory, the model answering
-//! it, and the local time. `<env-context-update>` appears before a later turn's
-//! input when the system instruction no longer describes the session — a skill
-//! or server came or went, the model was switched, or the date has moved on.
-//! There is no block for a turn where nothing changed.
+//! it, the sandbox mode, and the local time. `<env-context-update>` appears
+//! before a later turn's input when the system instruction no longer describes
+//! the session — a skill or server came or went, the model or sandbox mode was
+//! switched, or the date has moved on. There is no block for a turn where
+//! nothing changed.
 //!
 //! `<compaction-summary>` stands in for the history a compaction replaced. It is
 //! written as a user message because that is what the model sees, and it is a
@@ -21,6 +22,7 @@
 use std::path::Path;
 
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
+use srud_sandbox::SandboxLevel;
 
 use crate::jobs::JobSummary;
 use crate::prompt::ContextChange;
@@ -60,22 +62,28 @@ const DATE_FORMAT: &str = "%Y-%m-%d %H:%M";
 /// that fixed a client instead of offering a choice has no label to name, and
 /// the element is left out rather than written empty.
 #[must_use]
-pub fn render(cwd: &Path, model: Option<&str>, now: DateTime<Local>) -> String {
+pub fn render(
+    cwd: &Path,
+    model: Option<&str>,
+    sandbox: SandboxLevel,
+    now: DateTime<Local>,
+) -> String {
     let cwd = escape(&cwd.display().to_string());
     let model = model
         .filter(|model| !model.trim().is_empty())
         .map(|model| format!("\n  <model>{}</model>", escape(model)))
         .unwrap_or_default();
     format!(
-        "{OPEN_TAG}\n  <cwd>{cwd}</cwd>{model}\n  <date>{}</date>\n{CLOSE_TAG}",
+        "{OPEN_TAG}\n  <cwd>{cwd}</cwd>{model}\n  <sandbox>{}</sandbox>\n  <date>{}</date>\n{CLOSE_TAG}",
+        sandbox.id(),
         now.format(DATE_FORMAT)
     )
 }
 
 /// Builds the history item for `cwd`, stamped with the current local time.
 #[must_use]
-pub fn item(cwd: &Path, model: Option<&str>) -> ResponseItem {
-    ResponseItem::user(render(cwd, model, Local::now()))
+pub fn item(cwd: &Path, model: Option<&str>, sandbox: SandboxLevel) -> ResponseItem {
+    ResponseItem::user(render(cwd, model, sandbox, Local::now()))
 }
 
 /// Renders what changed since the instruction settled.
@@ -96,6 +104,9 @@ pub fn render_update(changes: &[ContextChange]) -> String {
             }
             ContextChange::ModelChanged { name } => {
                 lines.push(format!("  <model>{}</model>", escape(name)));
+            }
+            ContextChange::SandboxChanged { mode } => {
+                lines.push(format!("  <sandbox>{}</sandbox>", mode.id()));
             }
             ContextChange::SkillAdded { name, description } => {
                 lines.push(format!(
@@ -246,6 +257,27 @@ pub fn last_model(history: &[ResponseItem]) -> Option<String> {
     })
 }
 
+/// The sandbox mode the last context block told the model, when the history
+/// holds one.
+///
+/// Read when a session decides whether a mode switch between turns needs an
+/// update block: a restored session's history is the only record of what the
+/// model was last told.
+#[must_use]
+pub fn last_sandbox(history: &[ResponseItem]) -> Option<SandboxLevel> {
+    history.iter().rev().find_map(|item| {
+        if !is_item(item) {
+            return None;
+        }
+        let ResponseItem::Message { content, .. } = item else {
+            return None;
+        };
+        let (_, rest) = content.split_once("<sandbox>")?;
+        let (mode, _) = rest.split_once("</sandbox>")?;
+        SandboxLevel::from_id(mode.trim())
+    })
+}
+
 /// Escapes the characters that would otherwise read as markup.
 ///
 /// A path is whatever the host gave us, and `&` is legal in one, so the value
@@ -301,23 +333,38 @@ mod tests {
     }
 
     #[test]
-    fn the_block_carries_the_directory_the_model_and_the_local_time() {
-        let rendered = render(Path::new("/work/ws"), Some("Acme / Fast"), at(14, 35));
+    fn the_block_carries_the_directory_the_model_the_sandbox_and_the_local_time() {
+        let rendered = render(
+            Path::new("/work/ws"),
+            Some("Acme / Fast"),
+            SandboxLevel::WorkspaceWrite,
+            at(14, 35),
+        );
         assert_eq!(
             rendered,
-            "<env-context>\n  <cwd>/work/ws</cwd>\n  <model>Acme / Fast</model>\n  <date>2026-10-02 14:35</date>\n</env-context>"
+            "<env-context>\n  <cwd>/work/ws</cwd>\n  <model>Acme / Fast</model>\n  <sandbox>workspace-write</sandbox>\n  <date>2026-10-02 14:35</date>\n</env-context>"
         );
     }
 
     #[test]
     fn a_session_without_a_model_names_none() {
-        let rendered = render(Path::new("/work/ws"), None, at(14, 35));
+        let rendered = render(
+            Path::new("/work/ws"),
+            None,
+            SandboxLevel::WorkspaceWrite,
+            at(14, 35),
+        );
         assert!(
             !rendered.contains("<model>"),
             "a host with a fixed client has no label to name: {rendered}"
         );
 
-        let blank = render(Path::new("/work/ws"), Some("   "), at(14, 35));
+        let blank = render(
+            Path::new("/work/ws"),
+            Some("   "),
+            SandboxLevel::WorkspaceWrite,
+            at(14, 35),
+        );
         assert!(
             !blank.contains("<model>"),
             "a label that says nothing is left out rather than written empty: {blank}"
@@ -326,7 +373,12 @@ mod tests {
 
     #[test]
     fn markup_in_a_model_label_is_escaped() {
-        let rendered = render(Path::new("/work"), Some("A & B <fast>"), at(0, 0));
+        let rendered = render(
+            Path::new("/work"),
+            Some("A & B <fast>"),
+            SandboxLevel::WorkspaceWrite,
+            at(0, 0),
+        );
         assert!(
             rendered.contains("<model>A &amp; B &lt;fast&gt;</model>"),
             "a label cannot end the element early: {rendered}"
@@ -335,7 +387,12 @@ mod tests {
 
     #[test]
     fn the_time_is_to_the_minute() {
-        let rendered = render(Path::new("/work"), None, at(9, 5));
+        let rendered = render(
+            Path::new("/work"),
+            None,
+            SandboxLevel::WorkspaceWrite,
+            at(9, 5),
+        );
         assert!(
             rendered.contains("<date>2026-10-02 09:05</date>"),
             "minutes are zero-padded: {rendered}"
@@ -344,7 +401,12 @@ mod tests {
 
     #[test]
     fn markup_in_a_path_is_escaped() {
-        let rendered = render(Path::new("/a&b/<c>"), None, at(0, 0));
+        let rendered = render(
+            Path::new("/a&b/<c>"),
+            None,
+            SandboxLevel::WorkspaceWrite,
+            at(0, 0),
+        );
         assert!(
             rendered.contains("<cwd>/a&amp;b/&lt;c&gt;</cwd>"),
             "a path cannot end the element early: {rendered}"
@@ -353,7 +415,7 @@ mod tests {
 
     #[test]
     fn the_item_is_a_user_message_tagged_as_context() {
-        let item = item(Path::new("/work"), None);
+        let item = item(Path::new("/work"), None, SandboxLevel::WorkspaceWrite);
         assert!(is_item(&item));
         assert!(matches!(
             item,
@@ -374,7 +436,12 @@ mod tests {
     fn the_last_block_says_when_the_model_was_last_told() {
         let at = at(14, 35);
         let history = vec![
-            ResponseItem::user(render(Path::new("/work/ws"), None, at)),
+            ResponseItem::user(render(
+                Path::new("/work/ws"),
+                None,
+                SandboxLevel::WorkspaceWrite,
+                at,
+            )),
             ResponseItem::user("hello"),
         ];
 
@@ -389,7 +456,12 @@ mod tests {
     #[test]
     fn the_last_block_says_which_model_was_last_told() {
         let history = vec![
-            ResponseItem::user(render(Path::new("/w"), Some("A & B"), at(14, 35))),
+            ResponseItem::user(render(
+                Path::new("/w"),
+                Some("A & B"),
+                SandboxLevel::WorkspaceWrite,
+                at(14, 35),
+            )),
             ResponseItem::user("hello"),
             ResponseItem::user(render_update(&[ContextChange::ModelChanged {
                 name: "Acme / Slow".into(),
@@ -410,11 +482,41 @@ mod tests {
     }
 
     #[test]
+    fn the_last_block_says_which_sandbox_mode_was_last_told() {
+        let history = vec![
+            ResponseItem::user(render(
+                Path::new("/w"),
+                None,
+                SandboxLevel::WorkspaceWrite,
+                at(14, 35),
+            )),
+            ResponseItem::user("hello"),
+            ResponseItem::user(render_update(&[ContextChange::SandboxChanged {
+                mode: SandboxLevel::ReadOnly,
+            }])),
+        ];
+
+        assert_eq!(last_sandbox(&history), Some(SandboxLevel::ReadOnly));
+        assert_eq!(
+            last_sandbox(&[ResponseItem::user("hello")]),
+            None,
+            "a user's own words are not a sandbox mode"
+        );
+        assert_eq!(
+            last_sandbox(&history[..1]),
+            Some(SandboxLevel::WorkspaceWrite)
+        );
+    }
+
+    #[test]
     fn an_update_names_only_what_changed() {
         let changes = [
             ContextChange::Time { now: at(15, 5) },
             ContextChange::ModelChanged {
                 name: "Acme / Slow".into(),
+            },
+            ContextChange::SandboxChanged {
+                mode: SandboxLevel::ReadOnly,
             },
             ContextChange::SkillAdded {
                 name: "gamma".into(),
@@ -431,6 +533,7 @@ mod tests {
             render_update(&changes),
             "<env-context-update>\n  <date>2026-10-02 15:05</date>\n  \
              <model>Acme / Slow</model>\n  \
+             <sandbox>read-only</sandbox>\n  \
              <skill-added>gamma: third</skill-added>\n  \
              <server-added>remote: call it</server-added>\n  \
              <server-removed>docs</server-removed>\n</env-context-update>"
