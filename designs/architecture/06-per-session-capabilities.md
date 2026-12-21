@@ -41,10 +41,11 @@ Details of the catalog, masking, and validation are in [08-provider-model-manage
 
 Carried as an ACP session mode, not a config option (`crates/server/src/agent/mode.rs`):
 
-- advertised modes: `workspace-write` (default) and `full-access`;
-- `read-only` exists in `SandboxLevel` but is not advertised and is refused by `session/set_mode`;
+- advertised modes: `read-only`, `workspace-write` (default), and `full-access`;
 - `session/set_mode` records a `Sandbox` log entry and broadcasts `current_mode_update`;
-- the level is applied to the tool context (`SandboxPolicy`) and to file-writing tools' write-root checks.
+- the level is applied to the tool context (`SandboxPolicy`) and to file-writing tools' write-root checks;
+- the tool list does not change with the sandbox mode: `write` and `edit` stay offered, and under `read-only` their execution is refused with a message naming the mode and asking the user to switch modes;
+- the mode is reported to the model in `<env-context>` / `<env-context-update>`, so a read-only session can tell the user to switch modes.
 
 See [sandbox/README.md](../sandbox/README.md).
 
@@ -101,10 +102,11 @@ A session renders its system instruction once and records it as a `System` log e
 
 - the date is more than an hour old;
 - the selected model's label changed;
+- the sandbox mode changed;
 - a skill was added or removed;
 - an MCP server's instructions were added or removed.
 
-The first turn always opens with an `<env-context>` block naming the working directory, model, and local date/time. Both blocks are ordinary user-role messages tagged with their element name and are rendered by the desktop as context, not as user input.
+The first turn always opens with an `<env-context>` block naming the working directory, model, sandbox mode, and local date/time. Both blocks are ordinary user-role messages tagged with their element name and are rendered by the desktop as context, not as user input.
 
 ## 11. Memory
 

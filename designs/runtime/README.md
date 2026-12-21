@@ -25,7 +25,7 @@ Only the turn loop writes history. `Session::restored` seeds history from a log;
 2. Read the sandbox level once; every tool call in this turn uses the same `SandboxPolicy`.
 3. Build the instruction blocks: the runtime defaults (`Role`, `Working style`, `Context`), the `Skills` catalog discovered from `cwd`, and caller sections such as MCP server instructions.
 4. If the session has no settled instruction, record `System` above the first turn and settle the rendered text. Otherwise keep the settled instruction unchanged.
-5. Compare the current blocks with the settled blocks, the last model label, and the last context date to derive `ContextChange`s (time older than one hour, skills added/removed, MCP servers added/removed, model label changed).
+5. Compare the current blocks with the settled blocks, the last model label, the last sandbox mode, and the last context date to derive `ContextChange`s (time older than one hour, skills added/removed, MCP servers added/removed, model label changed, sandbox mode changed).
 6. Record the opening:
    - normal turn: `TurnStarted`, an `<env-context>` block on the first turn or `<env-context-update>` when changes exist, any steers left over from a previous turn, the user message, then images; take the opening mark and remember the input;
    - regeneration: `TurnStarted` only (the message is already in history);
@@ -93,8 +93,8 @@ Context blocks are ordinary user messages distinguished by their opening tag (`c
 
 | Block | Written when | Content |
 | --- | --- | --- |
-| `<env-context>` | First turn | `<cwd>`, `<model>` when known, `<date>` in local time `YYYY-MM-DD HH:MM` |
-| `<env-context-update>` | A later turn when something the instruction describes changed | Changed `<date>`, `<model>`, `<skill-added>`/`<skill-removed>`, `<server-added>`/`<server-removed>` |
+| `<env-context>` | First turn | `<cwd>`, `<model>` when known, `<sandbox>` mode id, `<date>` in local time `YYYY-MM-DD HH:MM` |
+| `<env-context-update>` | A later turn when something the instruction describes changed | Changed `<date>`, `<model>`, `<sandbox>`, `<skill-added>`/`<skill-removed>`, `<server-added>`/`<server-removed>` |
 | `<compaction-summary>` | Compaction, and rebuild from a compacted log | The summary verbatim |
 | `<job-result>` | Step boundary or wake turn | Finished job entries with id, kind, status, label, and detail |
 
