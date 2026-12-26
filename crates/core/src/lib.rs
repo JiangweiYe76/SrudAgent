@@ -25,6 +25,7 @@ pub mod client;
 pub mod compact;
 pub mod context;
 pub mod jobs;
+pub mod permission;
 pub mod prompt;
 pub mod session;
 pub mod session_event;

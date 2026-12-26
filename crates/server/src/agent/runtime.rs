@@ -259,6 +259,7 @@ impl BoundTurn {
                 model: plan.model_label.as_deref(),
                 wake: request.wake,
                 max_parallel_tool_calls: self.run.runtime.max_parallel_tool_calls(),
+                gate: None,
             },
             self.run.client.as_ref(),
             plan.tools.as_ref(),

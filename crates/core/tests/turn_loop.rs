@@ -2230,3 +2230,311 @@ async fn read_only_tool_calls_run_in_parallel_and_record_in_order() {
         ["first", "second", "third"]
     );
 }
+
+/// A gate that records every question and answers with one fixed decision.
+struct TestGate {
+    decision: srud_core::permission::PermissionDecision,
+    requests: Mutex<Vec<(String, Risk, serde_json::Value)>>,
+}
+
+impl TestGate {
+    fn new(decision: srud_core::permission::PermissionDecision) -> Self {
+        Self {
+            decision,
+            requests: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn asked(&self) -> Vec<(String, Risk, serde_json::Value)> {
+        self.requests.lock().expect("gate lock").clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl srud_core::permission::PermissionGate for TestGate {
+    async fn request(
+        &self,
+        request: srud_core::permission::PermissionRequest,
+    ) -> srud_core::permission::PermissionDecision {
+        self.requests.lock().expect("gate lock").push((
+            request.tool,
+            request.risk,
+            request.arguments,
+        ));
+        self.decision
+    }
+}
+
+fn one_call_script(name: &str, arguments: &str) -> Arc<Scripted> {
+    Scripted::new(vec![
+        vec![
+            Ok(ModelEvent::ToolCall {
+                call_id: "c1".into(),
+                name: name.into(),
+                arguments: arguments.into(),
+            }),
+            done(),
+        ],
+        vec![text("all done"), done()],
+    ])
+}
+
+#[tokio::test]
+async fn a_gated_tool_call_runs_after_the_gate_allows_it() {
+    let session = session();
+    let sink = Recorder::default();
+    let (tools, calls) = tool_registry();
+    let client = one_call_script("record", r#"{"x":1}"#);
+    let log = Volatile::new();
+    let gate = TestGate::new(srud_core::permission::PermissionDecision::Allow);
+
+    let result = srud_core::run_turn_with(
+        &session,
+        TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        },
+        srud_core::TurnOptions {
+            gate: Some(&gate),
+            ..Default::default()
+        },
+        client.as_ref(),
+        &tools,
+        &log,
+        &sink,
+    )
+    .await
+    .expect("turn runs");
+
+    assert_eq!(result.reason, TurnEndReason::Completed);
+    assert_eq!(*calls.lock().expect("calls lock"), 1);
+    assert_eq!(
+        gate.asked(),
+        vec![(
+            "record".to_owned(),
+            Risk::Unknown,
+            serde_json::json!({ "x": 1 })
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_declined_tool_call_never_runs_and_the_model_reads_why() {
+    let session = session();
+    let sink = Recorder::default();
+    let (tools, calls) = tool_registry();
+    let client = one_call_script("record", "{}");
+    let log = Volatile::new();
+    let gate = TestGate::new(srud_core::permission::PermissionDecision::Deny);
+
+    let result = srud_core::run_turn_with(
+        &session,
+        TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        },
+        srud_core::TurnOptions {
+            gate: Some(&gate),
+            ..Default::default()
+        },
+        client.as_ref(),
+        &tools,
+        &log,
+        &sink,
+    )
+    .await
+    .expect("turn runs");
+
+    assert_eq!(result.reason, TurnEndReason::Completed);
+    assert_eq!(
+        *calls.lock().expect("calls lock"),
+        0,
+        "a declined call never reaches the tool"
+    );
+    assert_eq!(gate.asked().len(), 1);
+    assert_eq!(
+        client.requests().len(),
+        2,
+        "the refusal is an ordinary tool result and the model is asked again"
+    );
+
+    let output = session
+        .state()
+        .history()
+        .iter()
+        .find_map(|item| match item {
+            ResponseItem::FunctionCallOutput { output, .. } => Some(output.clone()),
+            _ => None,
+        })
+        .expect("the declined call is answered in history");
+    assert!(
+        output.starts_with(srud_core::tools::FAILURE_MARKER),
+        "the model reads it as a failure: {output}"
+    );
+    assert!(output.contains("declined"), "{output}");
+
+    let ended = sink
+        .events()
+        .into_iter()
+        .find_map(|event| match event {
+            Event::ToolCallEnd { result, .. } => Some(result),
+            _ => None,
+        })
+        .expect("the call is settled on screen");
+    assert!(ended.is_error);
+}
+
+#[tokio::test]
+async fn a_read_only_tool_runs_without_asking_the_gate() {
+    let session = session();
+    let sink = Recorder::default();
+    let calls = Arc::new(Mutex::new(0));
+    let mut tools = ToolRegistry::new();
+    tools
+        .register(RegisteredTool::builtin(
+            Risk::ReadOnly,
+            Arc::new(Recorder0 {
+                calls: Arc::clone(&calls),
+            }),
+        ))
+        .expect("unique name");
+    let client = one_call_script("record", "{}");
+    let log = Volatile::new();
+    let gate = TestGate::new(srud_core::permission::PermissionDecision::Deny);
+
+    let result = srud_core::run_turn_with(
+        &session,
+        TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        },
+        srud_core::TurnOptions {
+            gate: Some(&gate),
+            ..Default::default()
+        },
+        client.as_ref(),
+        &tools,
+        &log,
+        &sink,
+    )
+    .await
+    .expect("turn runs");
+
+    assert_eq!(result.reason, TurnEndReason::Completed);
+    assert_eq!(*calls.lock().expect("calls lock"), 1);
+    assert!(gate.asked().is_empty(), "reading never asks permission");
+}
+
+#[tokio::test]
+async fn an_unknown_tool_is_left_to_dispatch_rather_than_asked_about() {
+    let session = session();
+    let sink = Recorder::default();
+    let (tools, _calls) = tool_registry();
+    let client = one_call_script("missing", "{}");
+    let log = Volatile::new();
+    let gate = TestGate::new(srud_core::permission::PermissionDecision::Deny);
+
+    srud_core::run_turn_with(
+        &session,
+        TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        },
+        srud_core::TurnOptions {
+            gate: Some(&gate),
+            ..Default::default()
+        },
+        client.as_ref(),
+        &tools,
+        &log,
+        &sink,
+    )
+    .await
+    .expect("turn runs");
+
+    assert!(gate.asked().is_empty());
+    let output = session
+        .state()
+        .history()
+        .iter()
+        .find_map(|item| match item {
+            ResponseItem::FunctionCallOutput { output, .. } => Some(output.clone()),
+            _ => None,
+        })
+        .expect("the unknown call is answered");
+    assert!(output.contains("no tool named `missing`"), "{output}");
+}
+
+/// A gate that reports being asked and then waits until the turn is stopped.
+struct WaitingGate {
+    asked: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait::async_trait]
+impl srud_core::permission::PermissionGate for WaitingGate {
+    async fn request(
+        &self,
+        _request: srud_core::permission::PermissionRequest,
+    ) -> srud_core::permission::PermissionDecision {
+        self.asked.notify_one();
+        futures::future::pending().await
+    }
+}
+
+#[tokio::test]
+async fn cancelling_while_the_gate_waits_closes_the_recorded_call() {
+    let session = Arc::new(session());
+    let sink = Recorder::default();
+    let (tools, calls) = tool_registry();
+    let client = one_call_script("record", "{}");
+    let log = Volatile::new();
+    let asked = Arc::new(tokio::sync::Notify::new());
+    let gate = WaitingGate {
+        asked: Arc::clone(&asked),
+    };
+    let running = Arc::clone(&session);
+
+    let task = tokio::spawn(async move {
+        srud_core::run_turn_with(
+            &running,
+            TurnInput {
+                text: "go".into(),
+                images: Vec::new(),
+            },
+            srud_core::TurnOptions {
+                gate: Some(&gate),
+                ..Default::default()
+            },
+            client.as_ref(),
+            &tools,
+            &log,
+            &sink,
+        )
+        .await
+    });
+
+    asked.notified().await;
+    session.interrupt();
+
+    let result = tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .expect("the stop ends the wait")
+        .expect("the task joins")
+        .expect("the turn ends");
+
+    assert_eq!(result.reason, TurnEndReason::Interrupted);
+    assert_eq!(*calls.lock().expect("calls lock"), 0);
+    let output = session
+        .state()
+        .history()
+        .iter()
+        .find_map(|item| match item {
+            ResponseItem::FunctionCallOutput { output, .. } => Some(output.clone()),
+            _ => None,
+        })
+        .expect("the recorded call is answered");
+    assert!(
+        output.starts_with(srud_core::tools::FAILURE_MARKER),
+        "the stopped call is closed as unanswered: {output}"
+    );
+}

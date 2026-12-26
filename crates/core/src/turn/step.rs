@@ -3,6 +3,7 @@ use std::time::Instant;
 use futures::StreamExt;
 
 use crate::client::{ModelClient, ModelError, ModelEvent, ModelRequest, TokenUsage};
+use crate::permission::{PermissionDecision, PermissionGate, PermissionRequest};
 use crate::session_event::{MessageId, StepTiming};
 use crate::session_log::RecordError;
 use crate::session_store::unanswered_text;
@@ -77,11 +78,14 @@ fn millis(duration: std::time::Duration) -> u64 {
 }
 
 /// What a step's tool calls run under.
+#[derive(Clone, Copy)]
 pub(super) struct StepPolicy<'a> {
     /// The boundary every tool call in the step runs under.
     pub(super) sandbox: &'a srud_sandbox::SandboxPolicy,
     /// How many read-only tool calls may run at the same time.
     pub(super) max_parallel_tool_calls: usize,
+    /// Asked before a call that is not read-only.
+    pub(super) gate: Option<&'a dyn PermissionGate>,
 }
 
 /// Runs one request/response round-trip, executing any tools it asked for.
@@ -290,49 +294,70 @@ pub(super) async fn run_step(
             .await;
             return Err(TurnFailure::silent(TurnEndReason::Interrupted));
         }
-
-        // Only consecutive read-only calls share a batch: they observe the
-        // session without changing it, so running them together cannot make one
-        // call's output depend on another's timing. Everything else runs alone.
-        let mut batch = vec![(call, arguments)];
-        if is_concurrency_safe(tools, &batch[0].0.name) {
-            while batch.len() < limit {
-                let Some((next, _)) = unrun.peek() else {
-                    break;
-                };
-                if !is_concurrency_safe(tools, &next.name) {
-                    break;
-                }
-                batch.push(unrun.next().expect("peeked call"));
+        // A gate only answers for a call that is not read-only, so a declined
+        // or cancelled answer concerns this call alone; the batch that follows
+        // holds read-only calls and never asks.
+        let denied = match gate_decision(tools, &call, &arguments, policy.gate, cancel).await {
+            GateOutcome::Allowed => None,
+            GateOutcome::Declined => Some(declined_outcome()),
+            GateOutcome::Cancelled => {
+                // Closed the same way a stop between calls closes the step.
+                record_unanswered(
+                    journal,
+                    std::iter::once(call).chain(unrun.map(|(call, _)| call)),
+                )
+                .await;
+                return Err(TurnFailure::silent(TurnEndReason::Interrupted));
             }
-        }
+        };
 
-        let outcomes = if batch.len() == 1 {
-            let (call, arguments) = batch.pop().expect("one call");
-            let outcome = execute_tool_call(
-                journal.session().cwd().to_path_buf(),
-                journal.session().jobs().clone(),
-                tools,
-                &call,
-                arguments,
-                cancel.clone(),
-                sandbox,
-            )
-            .await;
+        let outcomes = if let Some(outcome) = denied {
             vec![(call, outcome)]
         } else {
-            futures::future::join_all(batch.into_iter().map(|(call, arguments)| {
-                let cwd = journal.session().cwd().to_path_buf();
-                let jobs = journal.session().jobs().clone();
-                let cancel = cancel.clone();
-                async move {
-                    let outcome =
-                        execute_tool_call(cwd, jobs, tools, &call, arguments, cancel, sandbox)
-                            .await;
-                    (call, outcome)
+            // Only consecutive read-only calls share a batch: they observe the
+            // session without changing it, so running them together cannot make
+            // one call's output depend on another's timing. Everything else runs
+            // alone.
+            let mut batch = vec![(call, arguments)];
+            if is_concurrency_safe(tools, &batch[0].0.name) {
+                while batch.len() < limit {
+                    let Some((next, _)) = unrun.peek() else {
+                        break;
+                    };
+                    if !is_concurrency_safe(tools, &next.name) {
+                        break;
+                    }
+                    batch.push(unrun.next().expect("peeked call"));
                 }
-            }))
-            .await
+            }
+
+            if batch.len() == 1 {
+                let (call, arguments) = batch.pop().expect("one call");
+                let outcome = execute_tool_call(
+                    journal.session().cwd().to_path_buf(),
+                    journal.session().jobs().clone(),
+                    tools,
+                    &call,
+                    arguments,
+                    cancel.clone(),
+                    sandbox,
+                )
+                .await;
+                vec![(call, outcome)]
+            } else {
+                futures::future::join_all(batch.into_iter().map(|(call, arguments)| {
+                    let cwd = journal.session().cwd().to_path_buf();
+                    let jobs = journal.session().jobs().clone();
+                    let cancel = cancel.clone();
+                    async move {
+                        let outcome =
+                            execute_tool_call(cwd, jobs, tools, &call, arguments, cancel, sandbox)
+                                .await;
+                        (call, outcome)
+                    }
+                }))
+                .await
+            }
         };
 
         let mut outcomes = outcomes.into_iter();
@@ -515,6 +540,66 @@ async fn record_tool_call(
             }),
         )
         .await
+}
+
+/// What the gate said about one call, or that the turn was stopped while waiting.
+enum GateOutcome {
+    /// No gate, a read-only tool, or an approval.
+    Allowed,
+    /// The gate declined the call.
+    Declined,
+    /// The turn was cancelled while the question was open.
+    Cancelled,
+}
+
+/// Asks the gate about a call that changes state, runs a program, or reaches
+/// the network.
+///
+/// A tool the registry does not hold is left to dispatch, which refuses it with
+/// its own message. Read-only tools never ask: reading is what the sandbox
+/// already allows without changing anything.
+async fn gate_decision(
+    tools: &ToolRegistry,
+    call: &PendingToolCall,
+    arguments: &serde_json::Value,
+    gate: Option<&dyn PermissionGate>,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> GateOutcome {
+    let Some(gate) = gate else {
+        return GateOutcome::Allowed;
+    };
+    let Some(registered) = tools.get(&call.name) else {
+        return GateOutcome::Allowed;
+    };
+    let risk = registered.descriptor().risk;
+    if risk == Risk::ReadOnly {
+        return GateOutcome::Allowed;
+    }
+    let request = PermissionRequest {
+        call_id: call.call_id.clone(),
+        tool: call.name.clone(),
+        arguments: arguments.clone(),
+        risk,
+    };
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => GateOutcome::Cancelled,
+        decision = gate.request(request) => match decision {
+            PermissionDecision::Allow => GateOutcome::Allowed,
+            PermissionDecision::Deny => GateOutcome::Declined,
+        },
+    }
+}
+
+/// The result recorded for a call the gate declined.
+fn declined_outcome() -> ToolOutcome {
+    ToolOutcome::failure(failure_text(
+        "The user declined this tool call.",
+        Some(
+            "Nothing was run. Do not retry the same call unless the user asks for it; \
+             explain what you wanted to do or continue another way.",
+        ),
+    ))
 }
 
 /// Executes one tool call whose request is already recorded.
