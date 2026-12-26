@@ -60,7 +60,7 @@ Mapping from wire to view (`session/update.ts`, `session/parse.ts`):
 | `tool_call_update` | Merges status, input, output text, images, and diffs into the existing tool call. |
 | `usage_update` | Sets session `used`/`size`; adds the `_meta.srud.usage` breakdown to cumulative totals and accumulates timing for averages. |
 | `session_info_update` | Sets or clears the title; an update carrying `_meta.srud.turnDiscarded` instead strips that turn's output (keeping the user message and images). |
-| `config_option_update` | Replaces the session's model and thinking options and selections. |
+| `config_option_update` | Replaces the session's model, thinking, and approval options and selections. |
 | `current_mode_update` | Updates the sandbox mode selection. |
 
 Turn placement uses `_meta.srud.turnId` as the authority: an update names its turn, so replay and live updates converge on the same structure. An update without a turn id lands in the newest turn this client opened but the agent has not named yet. Steps are grouped by `_meta.srud.stepIndex`; updates without an index fall back to arrival order.
@@ -69,7 +69,7 @@ A turn created by `sendTurn` exists locally before the request leaves, so the UI
 
 ## 4. Sending and controlling a turn
 
-- **New session**: `sendTurn` on a session without a backend id creates one with `session/new` (workspace `cwd`, current MCP catalog), applies the session's model/thinking selections through `session/set_config_option`, then sends `session/prompt`.
+- **New session**: `sendTurn` on a session without a backend id creates one with `session/new` (workspace `cwd`, current MCP catalog), applies the session's model/thinking/approval selections through `session/set_config_option`, then sends `session/prompt`.
 - **Busy input**: text submitted while a turn is running is queued as a follow-up (`queueFollowup`); images cannot be queued. A queued item can be removed or steered into the running turn (`steerFollowup` → `_srud/unstable/session/steer`).
 - **Stop**: `stopTurn` sends `session/cancel` as a notification. The pending `session/prompt` resolves with `cancelled`.
 - **Regenerate**: available only on the last finished turn; `regenerateTurn` calls `_srud/unstable/session/regenerate` and reuses the same on-screen turn for the replacement answer, clearing its output first.
@@ -78,6 +78,7 @@ A turn created by `sendTurn` exists locally before the request leaves, so the UI
 - **Fork**: `forkSession` calls `_srud/unstable/session/fork`, then opens the returned session id with `session/load`.
 - **Delete**: `deleteSession` keeps the row in `deletingIds` until the agent confirms; a refusal leaves the row and shows an error.
 - **Sandbox**: switching to `full-access` passes through `FullAccessModal`; every mode calls `session/set_mode`.
+- **Approval**: `setApproval` calls `session/set_config_option` with the boolean approval option; the toggle (`ApprovalToggle`) sits above the composer only in `workspace-write`, and a draft choice is applied when the first prompt creates the session.
 - **Workspace**: a draft may choose a directory through the native dialog (`WorkspaceSelect`); the choice is fixed once the session is created.
 
 ## 5. Replay, sequencing, and recovery
@@ -99,7 +100,7 @@ Production batches updates per animation frame (`enqueueUpdate`); tests apply th
 | `Sidebar` | Session list, new chat, search, unread dot, per-row menu (rename, fork, delete). |
 | `MessageList` | Transcript: user bubbles, context cards, reasoning, assistant Markdown, tool calls, diffs, images, compaction marker, background job notices; owns scroll and find highlighting. |
 | `ChatInput` | Composer with drafts, attachments, queued follow-ups, send/steer/stop, paste and context-menu actions, model/thinking/workspace/sandbox selectors in the surrounding chrome. |
-| `ModelSelect`, `ThinkingSelect`, `WorkspaceSelect`, `SandboxModeSelect` | Header selectors bound to session config options and modes. |
+| `ModelSelect`, `ThinkingSelect`, `WorkspaceSelect`, `SandboxModeSelect`, `ApprovalToggle` | Header selectors and the composer approval switch bound to session config options and modes. |
 | `ProvidersPanel`, `ProviderDetail`, `ModelForm` | Provider catalog editor (add/edit/delete providers and models, set default, masked keys). |
 | `McpPanel`, `McpDetail`, `McpServerDetail`, `McpTools`, `McpImport`, `McpModal` | MCP server catalog editor, tool discovery test, import from pasted JSON. |
 | `SkillsModal` | Lists workspace skills, conflicts, and a skill's details. |

@@ -143,7 +143,7 @@ Compaction is not a turn: it has no turn id, no steps, and no usage record.
 `_srud/unstable/session/fork` with `{ sessionId, title? }`:
 
 - refuses if the source session has a turn in flight (`INVALID_REQUEST`);
-- loads the source log, creates a new session with a new log, writes a new `Session` header for the fork, copies the source's remaining records in order, appends repairs for anything open, then a `Title` record (requested, else `Fork of <source title>`, else `Fork`) and a default `Sandbox` record; returns the new `sessionId`;
+- loads the source log, creates a new session with a new log, writes a new `Session` header for the fork, copies the source's remaining records in order, appends repairs for anything open, then a `Title` record (requested, else `Fork of <source title>`, else `Fork`), a default `Sandbox` record, and a default `Approval` record; returns the new `sessionId`;
 - the source is unchanged; the fork shares the source's workspace (unless the directory no longer exists), and deleting one does not remove the directory while another session stands in it.
 
 ## 10. Load, resume, and repair

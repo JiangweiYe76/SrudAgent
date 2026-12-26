@@ -32,6 +32,7 @@ import {
 import { draftKeyOf, isBusy, withoutDraft } from './selectors';
 import {
   forgetOptions,
+  setApprovalOf,
   setModelOf,
   setOptionsVersionOf,
   setSandboxModeOf,
@@ -141,12 +142,13 @@ export function startLoad(localId: string, repairing: boolean) {
         );
       }
       if (result.lastSeq !== null) recordSeq(backendId, result.lastSeq);
-      // The reply says which model, thinking level, and sandbox mode the
-      // conversation was left on, so the pickers are right from the moment it
-      // appears.
+      // The reply says which model, thinking level, sandbox mode, and
+      // approval choice the conversation was left on, so the pickers are
+      // right from the moment it appears.
       if (result.model) setModelOf(localId, result.model);
       setThinkingOf(localId, result.thinking);
       setSandboxModeOf(localId, result.sandboxMode);
+      setApprovalOf(localId, result.approval);
       // The reply names selectors built from the catalog the load started
       // from, which is what the version records.
       setOptionsVersionOf(localId, optionsVersion);

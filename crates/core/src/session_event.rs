@@ -217,6 +217,17 @@ pub enum SessionEvent {
         mode: SandboxLevel,
     },
 
+    /// Whether this session asks before running a tool that is not read-only,
+    /// as last chosen.
+    ///
+    /// Written whenever the choice changes, and a reader takes the last one.
+    /// A session that never wrote one asks, which is why an absent record
+    /// reads as `true` rather than as "no preference".
+    Approval {
+        /// Whether a gated tool call waits for the user.
+        ask: bool,
+    },
+
     /// A turn began. Has no wire counterpart.
     TurnStarted {
         /// Which turn.
@@ -425,6 +436,12 @@ impl SessionEvent {
         Self::Sandbox { mode }
     }
 
+    /// Builds an approval-choice record.
+    #[must_use]
+    pub fn approval(ask: bool) -> Self {
+        Self::Approval { ask }
+    }
+
     /// Builds a history-entry record.
     ///
     /// The entry belongs to no step: a user message or a steer sits between
@@ -472,8 +489,9 @@ impl SessionEvent {
     /// The turn this record belongs to, if it belongs to one.
     ///
     /// The session's own record, the system instruction, the title, the model,
-    /// the thinking level, the sandbox level, and the compaction summary do not:
-    /// all seven are written at session scope, outside any turn.
+    /// the thinking level, the sandbox level, the approval choice, and the
+    /// compaction summary do not: all eight are written at session scope,
+    /// outside any turn.
     #[must_use]
     pub fn turn_id(&self) -> Option<TurnId> {
         match self {
@@ -483,6 +501,7 @@ impl SessionEvent {
             | Self::Model { .. }
             | Self::Thinking { .. }
             | Self::Sandbox { .. }
+            | Self::Approval { .. }
             | Self::Compaction { .. } => None,
             Self::TurnStarted { turn_id }
             | Self::StepStarted { turn_id, .. }

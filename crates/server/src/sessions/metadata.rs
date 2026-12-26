@@ -1,4 +1,4 @@
-//! Session metadata: title, model, thinking, sandbox, and tools.
+//! Session metadata: title, model, thinking, sandbox, approval, and tools.
 
 use srud_core::agent::AgentProfile;
 use srud_core::sandbox::SandboxLevel;
@@ -219,6 +219,37 @@ impl SessionManager {
             return Ok(false);
         };
         tracked.session().set_sandbox(level);
+        Ok(true)
+    }
+
+    /// Reads whether a session asks before running a gated tool, if it exists.
+    #[must_use]
+    pub fn approval(&self, id: &SessionId) -> Option<bool> {
+        self.get(id).map(|session| session.approval())
+    }
+
+    /// Sets whether a session asks before running a gated tool, returning
+    /// whether it existed.
+    ///
+    /// The choice is recorded before it is applied: the log is what a resumed
+    /// session is rebuilt from, so a choice that only lived in memory would
+    /// change back on the next load.
+    ///
+    /// # Errors
+    ///
+    /// If the change could not be recorded.
+    pub async fn set_approval(&self, id: &SessionId, ask: bool) -> Result<bool, RecordError> {
+        let _changing = self.settings.lock().await;
+        let Some(log) = self.log_of(id) else {
+            return Ok(false);
+        };
+        SessionLog::record(log.as_ref(), &SessionEvent::approval(ask)).await?;
+
+        let sessions = self.sessions.lock().expect("session map lock poisoned");
+        let Some(tracked) = sessions.get(id.0.as_ref()) else {
+            return Ok(false);
+        };
+        tracked.session().set_approval(ask);
         Ok(true)
     }
 

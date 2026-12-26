@@ -56,6 +56,7 @@ fn summarize_log(log: &ReadLog) -> Result<Summary, LoadError> {
             SessionEvent::Model { .. }
             | SessionEvent::Thinking { .. }
             | SessionEvent::Sandbox { .. }
+            | SessionEvent::Approval { .. }
             | SessionEvent::System { .. }
             | SessionEvent::TurnStarted { .. }
             | SessionEvent::StepStarted { .. }

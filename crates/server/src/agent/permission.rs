@@ -7,7 +7,8 @@
 //! turn in [`PermissionBroker`] until the client answers through `rpc_respond`,
 //! and remembers "always" choices for the rest of the session.
 //!
-//! Only the `workspace-write` level asks. Under `read-only` the sandbox is
+//! Only the `workspace-write` level asks, and only while the session's
+//! `approval` option is on (the default). Under `read-only` the sandbox is
 //! already the boundary and a single approval cannot lift it; under
 //! `full-access` the user has already chosen to leave the boundary behind.
 
@@ -21,7 +22,8 @@ use srud_core::SandboxLevel;
 use srud_protocol::acp::methods::SESSION_REQUEST_PERMISSION;
 use srud_protocol::acp::{
     PermissionOption, PermissionOptionKind, Request, RequestId, RequestPermissionOutcome,
-    RequestPermissionRequest, RequestPermissionResponse, SessionId,
+    RequestPermissionRequest, RequestPermissionResponse, SessionConfigOption,
+    SessionConfigOptionCategory, SessionId,
 };
 use srud_protocol::transport::tauri::RpcRespond;
 use tokio::sync::oneshot;
@@ -35,6 +37,23 @@ const ALLOW_ONCE: &str = "allow_once";
 const ALLOW_ALWAYS: &str = "allow_always";
 const REJECT_ONCE: &str = "reject_once";
 const REJECT_ALWAYS: &str = "reject_always";
+
+/// SrudAgent's id for the session config option that switches approval on
+/// and off. `true` asks before a gated call; `false` lets it run.
+pub(super) const APPROVAL_OPTION_ID: &str = "approval";
+
+/// The session's approval choice as an ACP boolean config option.
+///
+/// The category starts with `_`, ACP's reserved prefix for custom categories;
+/// a client that does not know the option still renders it as an ordinary
+/// toggle.
+pub(super) fn approval_option(ask: bool) -> SessionConfigOption {
+    SessionConfigOption::boolean(APPROVAL_OPTION_ID, "Ask before running tools", ask)
+        .description(
+            "Ask before each tool call that writes files or runs a command. Applies in workspace write mode.",
+        )
+        .category(SessionConfigOptionCategory::Other("_approval".into()))
+}
 
 /// What the client answered for one request.
 enum Answer {
@@ -191,8 +210,14 @@ impl SessionGate {
 #[async_trait::async_trait]
 impl PermissionGate for SessionGate {
     async fn request(&self, request: PermissionRequest) -> PermissionDecision {
-        if self.runtime.sessions.sandbox_level(&self.session_id)
-            != Some(SandboxLevel::WorkspaceWrite)
+        let asks = self
+            .runtime
+            .sessions
+            .approval(&self.session_id)
+            .unwrap_or(true);
+        if !asks
+            || self.runtime.sessions.sandbox_level(&self.session_id)
+                != Some(SandboxLevel::WorkspaceWrite)
         {
             return PermissionDecision::Allow;
         }
@@ -340,7 +365,9 @@ fn rule_key(tool: &str, arguments: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::support::{initialize, new_session, prompt_answering, request, result_of};
+    use crate::agent::support::{
+        initialize, new_session, new_session_in, prompt_answering, request, result_of,
+    };
     use crate::agent::Agent;
     use futures::stream;
     use serde_json::json;
@@ -348,7 +375,7 @@ mod tests {
     use srud_core::tools::{
         RegisteredTool, Risk, Tool, ToolContext, ToolError, ToolOutcome, ToolRegistry,
     };
-    use srud_protocol::acp::methods::SESSION_SET_MODE;
+    use srud_protocol::acp::methods::{SESSION_LOAD, SESSION_SET_CONFIG_OPTION, SESSION_SET_MODE};
     use std::sync::Arc;
     use tokio_util::sync::CancellationToken;
 
@@ -612,6 +639,110 @@ mod tests {
 
         assert_eq!(result_of(reply)["stopReason"], json!("end_turn"));
         assert!(requests.is_empty());
+        assert_eq!(*calls.lock().expect("calls lock"), 1);
+    }
+
+    #[tokio::test]
+    async fn turning_approval_off_lets_a_gated_call_run_without_asking() {
+        let model = Rounds::new(vec![
+            vec![note_call("c1"), ModelEvent::Done],
+            vec![text("done"), ModelEvent::Done],
+        ]);
+        let (agent, calls) = agent_with_note(model);
+        initialize(&agent).await;
+        let id = new_session(&agent).await;
+
+        let changed = result_of(
+            agent
+                .handle(request(
+                    SESSION_SET_CONFIG_OPTION,
+                    json!({
+                        "sessionId": id.0.as_ref(),
+                        "configId": "approval",
+                        "type": "boolean",
+                        "value": false,
+                    }),
+                ))
+                .await,
+        );
+        let approval = changed["configOptions"]
+            .as_array()
+            .expect("options")
+            .iter()
+            .find(|option| option["id"] == json!("approval"))
+            .expect("the approval switch is in the reply");
+        assert_eq!(approval["currentValue"], json!(false));
+
+        let (reply, requests) = prompt_answering(&agent, &id, "write a note", []).await;
+
+        assert_eq!(result_of(reply)["stopReason"], json!("end_turn"));
+        assert!(requests.is_empty(), "approval off does not ask");
+        assert_eq!(*calls.lock().expect("calls lock"), 1);
+    }
+
+    #[tokio::test]
+    async fn the_approval_choice_survives_a_reload() {
+        let _env = crate::test_env::Guard::take(&[crate::config::HOME_VAR]);
+        std::env::set_var(
+            crate::config::HOME_VAR,
+            crate::test_env::unique_dir("srud-approval"),
+        );
+        let cwd = std::env::temp_dir().join(format!("srud-approval-cwd-{}", std::process::id()));
+        std::fs::create_dir_all(&cwd).expect("a directory to work in");
+        let cwd = cwd.to_string_lossy().into_owned();
+
+        let (agent, _calls) = agent_with_note(Rounds::new(vec![]));
+        initialize(&agent).await;
+        let id = new_session_in(&agent, &cwd).await;
+        result_of(
+            agent
+                .handle(request(
+                    SESSION_SET_CONFIG_OPTION,
+                    json!({
+                        "sessionId": id.0.as_ref(),
+                        "configId": "approval",
+                        "type": "boolean",
+                        "value": false,
+                    }),
+                ))
+                .await,
+        );
+        drop(agent);
+
+        // A second agent, as after a restart, rebuilt from the same log.
+        let model = Rounds::new(vec![
+            vec![note_call("c1"), ModelEvent::Done],
+            vec![text("done"), ModelEvent::Done],
+        ]);
+        let (agent, calls) = agent_with_note(model);
+        initialize(&agent).await;
+        let loaded = result_of(
+            agent
+                .handle(request(
+                    SESSION_LOAD,
+                    json!({
+                        "sessionId": id.0.as_ref(),
+                        "cwd": cwd,
+                        "mcpServers": [],
+                    }),
+                ))
+                .await,
+        );
+        let approval = loaded["configOptions"]
+            .as_array()
+            .expect("options")
+            .iter()
+            .find(|option| option["id"] == json!("approval"))
+            .expect("the approval switch is in the reply");
+        assert_eq!(approval["currentValue"], json!(false));
+
+        let (reply, requests) = prompt_answering(&agent, &id, "write a note", []).await;
+
+        assert_eq!(result_of(reply)["stopReason"], json!("end_turn"));
+        assert!(
+            requests.is_empty(),
+            "the restored choice still skips asking"
+        );
         assert_eq!(*calls.lock().expect("calls lock"), 1);
     }
 

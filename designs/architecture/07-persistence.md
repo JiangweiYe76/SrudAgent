@@ -50,6 +50,7 @@ The session record carries `version: 1` (`FORMAT_VERSION`). Reading a line that 
 | `Model` | `model: string \| null` | `providerId/modelId` reference. Last one wins. |
 | `Thinking` | `level: string \| null` | Model-agnostic thinking level. Last one wins. |
 | `Sandbox` | `mode: "read-only" \| "workspace-write" \| "full-access"` | Sandbox level. Last one wins; absent means `workspace-write`. |
+| `Approval` | `ask: boolean` | Whether a non-read-only tool call asks first. Last one wins; absent means `true`. |
 | `TurnStarted` | `turn_id` | A turn opened. |
 | `StepStarted` | `turn_id`, `step` | A step opened. |
 | `StepEnded` | `turn_id`, `step`, `timing?: { firstTokenMs?, decodeMs? }` | A step closed; timings are present only when tokens arrived. |
@@ -119,7 +120,7 @@ Repairs are appended to the log before the restored session is registered, so th
 
 1. picks the directory (`usable_directory` or `workspace_for`);
 2. opens the log (creating date directories);
-3. writes `Session`, `Sandbox`, and, when present, `Model` and `Thinking` records;
+3. writes `Session`, `Sandbox`, `Approval`, and, when present, `Model` and `Thinking` records;
 4. registers the session in memory.
 
 The model passed to create is the catalog default when it resolves; nothing is inferred from provider order.
@@ -141,7 +142,7 @@ The model passed to create is the catalog default when it resolves; nothing is i
 2. every record from the source log except its `Session` header, in order — including model, thinking, compaction, and discard records;
 3. repairs for anything open in that copy, if the source was stopped;
 4. a `Title` record (the requested title, or `Fork of <source title>`, or `Fork` when the source had none);
-5. a `Sandbox` record carrying the fork's level, which resets to the default at creation.
+5. a `Sandbox` record and an `Approval` record carrying the fork's own choice, both reset to their defaults at creation.
 
 The source log is not modified. The fork shares the source's `cwd` and is independent from then on; its model and thinking level are inherited from the copied records.
 

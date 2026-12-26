@@ -98,6 +98,7 @@ Context blocks (`<env-context>`, `<env-context-update>`, `<compaction-summary>`,
 | `Model { model }` | Session | Selected model reference; `None` clears it. Not validated against the provider catalog on read. |
 | `Thinking { level }` | Session | Selected thinking level (model-agnostic); `None` clears it. |
 | `Sandbox { mode }` | Session | Sandbox level in effect. Absent means the default level. |
+| `Approval { ask }` | Session | Whether non-read-only tool calls ask first. Absent means `true`. |
 | `TurnStarted { turn_id }` | Turn | A turn began. |
 | `StepStarted { turn_id, step }` | Turn | A step began. |
 | `StepEnded { turn_id, step, timing? }` | Turn | A step ended, with first-token and decode timings when tokens arrived. |

@@ -246,8 +246,8 @@ mod tests {
             );
         }
 
-        // Nothing is left to choose from, so the session is offered no
-        // selectors at all.
+        // Nothing is left to choose a model from; the session keeps only the
+        // approval switch, which does not depend on the catalog.
         let read = result_of(
             agent
                 .handle(request(
@@ -256,7 +256,8 @@ mod tests {
                 ))
                 .await,
         );
-        assert_eq!(read["configOptions"], json!([]));
+        assert_eq!(read["configOptions"].as_array().expect("options").len(), 1);
+        assert_eq!(read["configOptions"][0]["id"], json!("approval"));
     }
 
     #[tokio::test]

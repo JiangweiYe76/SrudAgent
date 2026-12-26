@@ -4,6 +4,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type {
+  ApprovalOptions,
   ModelChoice,
   ModelGroup,
   ModelOptions,
@@ -556,6 +557,10 @@ export const MODEL_OPTION_ID = 'model';
 // ACP reserves the category `thought_level` for this, but not the id.
 export const THINKING_OPTION_ID = 'reasoning';
 
+// SrudAgent's id for the session config option that switches approval on and
+// off. The category `_approval` is SrudAgent's own custom category.
+export const APPROVAL_OPTION_ID = 'approval';
+
 // The group SrudAgent puts a session's current model in when the provider behind
 // it is no longer configured. Shown so the selection can be read, and not
 // offered as a choice: picking what the session already runs on would change
@@ -657,6 +662,25 @@ export function parseThinkingOptions(
   };
 }
 
+// The approval switch out of a response's `configOptions`, or null when the
+// agent offered none.
+export function parseApprovalOptions(
+  configOptions: unknown,
+): ApprovalOptions | null {
+  if (!Array.isArray(configOptions)) return null;
+  const option = configOptions.find(
+    (entry) =>
+      isJson(entry) &&
+      entry.type === 'boolean' &&
+      (entry.id === APPROVAL_OPTION_ID || entry.category === '_approval'),
+  );
+  if (!isJson(option) || typeof option.currentValue !== 'boolean') return null;
+  return {
+    configId: typeof option.id === 'string' ? option.id : APPROVAL_OPTION_ID,
+    currentValue: option.currentValue,
+  };
+}
+
 // The sandbox mode state out of a response's `modes`, or null when the agent
 // advertises none.
 export function parseSandboxModeState(
@@ -693,12 +717,14 @@ export async function setSessionMode(
 export interface SessionOptions {
   model: ModelOptions | null;
   thinking: ThinkingOptions | null;
+  approval: ApprovalOptions | null;
 }
 
 export function parseSessionOptions(configOptions: unknown): SessionOptions {
   return {
     model: parseModelOptions(configOptions),
     thinking: parseThinkingOptions(configOptions),
+    approval: parseApprovalOptions(configOptions),
   };
 }
 
@@ -727,6 +753,22 @@ export async function setSessionThinking(
   level: string,
 ): Promise<SessionOptions> {
   return setSessionOption(sessionId, configId, level);
+}
+
+// Switches whether a session asks before running a gated tool call. ACP's own
+// boolean config value, so a third-party client can send the same request.
+export async function setSessionApproval(
+  sessionId: string,
+  configId: string,
+  ask: boolean,
+): Promise<SessionOptions> {
+  const result = await rpcRequest('session/set_config_option', {
+    sessionId,
+    configId,
+    type: 'boolean',
+    value: ask,
+  });
+  return parseSessionOptions(result.configOptions);
 }
 
 async function setSessionOption(

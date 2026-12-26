@@ -61,7 +61,7 @@ Policy sources:
 - `$SRUD_HOME/tools.json` (`{ "deny": [...], "overridable": [...] }`): read at agent setup; a missing file means no restrictions; unknown keys and unparsable ids are parse errors;
 - `_meta.srud.toolPolicy` on `session/new`, `session/load`, `session/resume`: merged over the agent policy for that session (see [06-per-session-capabilities.md](../architecture/06-per-session-capabilities.md)).
 
-In `workspace-write`, a tool whose risk is not `ReadOnly` waits for the server's `PermissionGate` before it runs; a declined call is recorded as a failed tool result and the model continues. Read-only tools never ask, and the `read-only` and `full-access` modes run under the sandbox alone.
+In `workspace-write`, a tool whose risk is not `ReadOnly` waits for the server's `PermissionGate` while the session's approval option (`approval`, default `true`) is on; a declined call is recorded as a failed tool result and the model continues. With the option off, gated tools run without asking. Read-only tools never ask, and the `read-only` and `full-access` modes run under the sandbox alone.
 
 ## 3. Built-in tools
 
@@ -161,7 +161,7 @@ Loads a skill body by name. See [skills/README.md](../skills/README.md).
 
 ## 4. MCP tools
 
-MCP tools are registered with `ToolSource::Mcp(server)` and `Risk::Unknown` under names `mcp__<server>__<tool>`. They share the registry and policy with builtins. Details of naming, result mapping, and connection lifetime are in [mcp/README.md](../mcp/README.md).
+MCP tools are registered with `ToolSource::Mcp(server)` under names `mcp__<server>__<tool>`. A tool whose server declaration carries `annotations.readOnlyHint: true` is registered as `Risk::ReadOnly`; every other MCP tool is `Risk::Unknown` and therefore still asks in `workspace-write`. They share the registry and policy with builtins. Details of naming, result mapping, and connection lifetime are in [mcp/README.md](../mcp/README.md).
 
 ## 5. Not implemented
 

@@ -42,7 +42,7 @@ import { suppressSelectAll, suppressWebviewContextMenu } from './lib/webview';
 import { preserveMarkdownWhenCopying } from './lib/markdownSource';
 import type { Provider } from './lib/acp';
 import type { Attachment, Turn, UsageState } from './lib/types';
-import { DEFAULT_SANDBOX_MODE } from './lib/types';
+import { DEFAULT_APPROVAL, DEFAULT_SANDBOX_MODE } from './lib/types';
 import {
   findTranscriptMatches,
   searchCriteriaKey,
@@ -72,6 +72,7 @@ function App() {
   const refreshOptions = useSessionStore((s) => s.refreshOptions);
   const setThinking = useSessionStore((s) => s.setThinking);
   const setSandboxMode = useSessionStore((s) => s.setSandboxMode);
+  const setApproval = useSessionStore((s) => s.setApproval);
   const setWorkspace = useSessionStore((s) => s.setWorkspace);
   const init = useSessionStore((s) => s.init);
   const startupError = useSessionStore((s) => s.startupError);
@@ -328,6 +329,9 @@ function App() {
   // a new session starts on; a session that has not loaded shows the same one
   // until its reply names the real mode.
   const sandboxMode = active?.sandboxMode ?? DEFAULT_SANDBOX_MODE;
+  // The approval choice a draft or not-yet-loaded session starts on; a loaded
+  // session reports its own, including an explicit none.
+  const approval = active?.approval ?? DEFAULT_APPROVAL;
 
   // Full access removes the OS boundary, so entering it is confirmed first.
   // Switching back needs no confirmation.
@@ -537,6 +541,8 @@ function App() {
           compacting={active?.compacting}
           sandboxMode={sandboxMode}
           onSandboxModeSelect={chooseSandboxMode}
+          approval={approval}
+          onApprovalChange={setApproval}
           mcpStatus={active?.mcpStatus}
           onOpenMcp={onOpenMcp}
           jobs={active?.jobs}

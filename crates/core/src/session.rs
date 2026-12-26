@@ -7,7 +7,7 @@
 //! model-visible context stay in agreement.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use tokio_util::sync::CancellationToken;
@@ -228,6 +228,11 @@ pub struct Session {
     /// Read when a turn starts, so a change between turns applies to the next
     /// one, and never halfway through the current one.
     sandbox: Mutex<SandboxLevel>,
+    /// Whether this session asks before running a tool that is not read-only.
+    ///
+    /// Read when a turn starts, so a change between turns applies to the next
+    /// one, and never halfway through the current one.
+    approval: AtomicBool,
     /// The next turn number to hand out.
     ///
     /// A turn's id is the session's running turn number, so the counter has to
@@ -277,6 +282,7 @@ impl Session {
             jobs: JobBoard::new(),
             steers: Mutex::new(Vec::new()),
             sandbox: Mutex::new(sandbox),
+            approval: AtomicBool::new(true),
             next_turn: AtomicU32::new(1),
         }
     }
@@ -324,6 +330,7 @@ impl Session {
             jobs: JobBoard::new(),
             steers: Mutex::new(Vec::new()),
             sandbox: Mutex::new(SandboxLevel::default()),
+            approval: AtomicBool::new(true),
             next_turn: AtomicU32::new(next_turn.0),
         }
     }
@@ -358,6 +365,21 @@ impl Session {
     /// resumed session is rebuilt from.
     pub fn set_sandbox(&self, level: SandboxLevel) {
         *self.sandbox.lock().expect("sandbox lock poisoned") = level;
+    }
+
+    /// Whether this session asks before running a tool that is not read-only.
+    #[must_use]
+    pub fn approval(&self) -> bool {
+        self.approval.load(Ordering::Relaxed)
+    }
+
+    /// Replaces whether this session asks before a non-read-only tool runs.
+    ///
+    /// The setting is read when a turn starts, so a change here applies to the
+    /// next turn. Recording the change is the caller's job: the log is what a
+    /// resumed session is rebuilt from.
+    pub fn set_approval(&self, ask: bool) {
+        self.approval.store(ask, Ordering::Relaxed);
     }
 
     /// Returns this session's id.

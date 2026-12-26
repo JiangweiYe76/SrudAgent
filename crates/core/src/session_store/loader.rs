@@ -48,6 +48,9 @@ pub struct Loaded {
     pub instruction: Option<String>,
     /// The sandbox level the session runs under, as last chosen.
     pub sandbox: SandboxLevel,
+    /// Whether the session asks before a tool that is not read-only, as last
+    /// chosen. `true` when the log holds no record for it.
+    pub approval: bool,
     /// The history the model should see next, oldest first.
     pub history: Vec<ResponseItem>,
     /// What a client replaying the session should be shown, oldest first.
@@ -196,6 +199,9 @@ pub(super) fn rebuild(log: &ReadLog, stopped: bool) -> Result<Loaded, LoadError>
     // The sandbox level the session runs under, as last chosen. An absent record
     // means the session never wrote one, and the default level applies.
     let mut sandbox = SandboxLevel::default();
+    // Whether the session asks before a non-read-only tool, as last chosen. An
+    // absent record means the default applies: asking.
+    let mut approval = true;
     // Every recorded entry, with the turn it was written in and where it sits.
     let mut items: Vec<(usize, TurnId, &SessionEvent)> = Vec::new();
     let mut turn_ends: Vec<TurnEnd> = Vec::new();
@@ -208,6 +214,7 @@ pub(super) fn rebuild(log: &ReadLog, stopped: bool) -> Result<Loaded, LoadError>
             SessionEvent::Thinking { level } => thinking = level.clone(),
             SessionEvent::System { content } => instruction = Some(content.clone()),
             SessionEvent::Sandbox { mode } => sandbox = *mode,
+            SessionEvent::Approval { ask } => approval = *ask,
             // What the record says travels in `compaction` above; the record
             // itself is only the boundary history stops at.
             SessionEvent::Compaction { .. } => {}
@@ -388,6 +395,7 @@ pub(super) fn rebuild(log: &ReadLog, stopped: bool) -> Result<Loaded, LoadError>
         thinking,
         instruction,
         sandbox,
+        approval,
         history,
         conversation,
         compaction,

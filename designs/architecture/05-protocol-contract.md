@@ -43,7 +43,7 @@ The `_srud/unstable/*` methods are not advertised. A client either knows them by
 | `session/cancel` | `{ sessionId }` | Notification (request form also accepted) | Cancels the active turn; the pending `session/prompt` resolves with `stopReason: "cancelled"`. |
 | `session/close` | `{ sessionId }` | `{}` | Interrupts and waits for an active turn, then forgets the live session; the log remains. Idempotent for unknown sessions. |
 | `session/delete` | `{ sessionId }` | `{}` | Refused with `SESSION_BUSY` while a turn is active. Removes the live entry, the log, attachments, and (when unshared) the agent-created workspace. Deleting an unknown session succeeds. |
-| `session/set_config_option` | `{ sessionId, configId, value }` | `{ configOptions }` | Sets `model` or `reasoning`. See §7. An agent constructed without a provider catalog answers `METHOD_NOT_FOUND`. |
+| `session/set_config_option` | `{ sessionId, configId, value }` | `{ configOptions }` | Sets `model`, `reasoning`, or `approval`. See §7. `model`/`reasoning` on an agent constructed without a provider catalog answers `METHOD_NOT_FOUND`. |
 | `session/set_mode` | `{ sessionId, modeId }` | `{}` | Sets `read-only`, `workspace-write`, or `full-access`; broadcasts `current_mode_update`. |
 
 `session/new`, `session/load`, and `session/resume` accept `_meta.srud.toolPolicy = { deny?: string[], overridable?: string[] }`. Tool ids parse as `builtin/<name>`, `mcp:<server>/<name>`, or `plugin:<plugin>/<name>` (`ToolId::from_str` in `crates/core/src/tools.rs`); an invalid id answers `INVALID_PARAMS`. A session without a policy uses the agent's policy from `tools.json`.
@@ -170,8 +170,9 @@ The same updates are also emitted on the `session/update` stream before the resp
 
 - **Model option**: `id: "model"`, `category: "model"`, `type: "select"`, `currentValue` (empty when no model is chosen), `options` as provider groups `{ group, name, options: [{ value: "providerId/modelId", name }] }`. A current value that no longer resolves is appended in an `unavailable` group.
 - **Thinking option**: `id: "reasoning"`, `category: "thought_level"`, `type: "select"`, ungrouped options with values `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Present only when the selected model declares thinking; the current value is the projected level for that model.
+- **Approval option**: `id: "approval"`, `category: "_approval"`, `type: "boolean"`, `currentValue` `true` (ask before a gated tool call) or `false` (run without asking). Default `true`. Always offered; independent of the provider catalog.
 
-When no providers are configured, `configOptions` is omitted (or empty on the read method). `session/set_config_option` with an unknown `configId` answers `INVALID_PARAMS`.
+When no providers are configured, the model and thinking options are omitted and the approval option is still returned; a session with nothing at all to offer omits `configOptions` (or returns an empty list on the read method). `session/set_config_option` with an unknown `configId` answers `INVALID_PARAMS`; `model` and `reasoning` on an agent without a provider catalog answer `METHOD_NOT_FOUND`.
 
 `modes` on the same responses: `{ currentModeId, availableModes: [{ id: "read-only", name, description }, { id: "workspace-write", name, description }, { id: "full-access", name, description }] }`. The default is `workspace-write`. `session/set_mode` with an unknown mode answers `INVALID_PARAMS`.
 

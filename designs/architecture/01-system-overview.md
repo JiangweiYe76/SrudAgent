@@ -139,12 +139,12 @@ Implemented in the current build:
 
 - ACP v1 handshake, `session/new`, `session/load`, `session/resume`, `session/list`, `session/close`, `session/delete`, `session/prompt`, `session/cancel`, `session/set_config_option`, `session/set_mode`, `session/update` streaming.
 - SrudAgent extensions: session fork, steer, regenerate, compact, rename, config-option refresh, background job updates and kill, MCP catalog management, provider management, skills catalog, session MCP status, compaction notifications, turn-ended notification for agent-initiated turns.
-- Model selection and thinking level via ACP `configOptions`; sandbox mode via ACP `modes`.
+- Model selection, thinking level, and the per-session approval switch via ACP `configOptions`; sandbox mode via ACP `modes`.
 - Streaming text and reasoning, tool calls with streaming arguments, token usage and timing, background shell jobs.
 - Session persistence, crash repair on load, image attachments, session fork, history compaction.
 - MCP tools over stdio and Streamable HTTP; per-session MCP connections; MCP catalog management.
 - Filesystem skills with progressive loading through the `skill` tool.
-- Approval prompts: in `workspace-write`, a non-read-only tool call waits for `session/request_permission`, answered through `rpc_respond`.
+- Approval prompts: in `workspace-write`, a non-read-only tool call waits for `session/request_permission` while the session's `approval` option is on (the default), answered through `rpc_respond`. MCP tools the server marks `readOnlyHint: true` are registered as read-only and skip the prompt.
 
 Not implemented:
 

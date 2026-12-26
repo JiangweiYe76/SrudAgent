@@ -53,9 +53,11 @@ import {
   listProviders,
   loadSession,
   newSession,
+  parseApprovalOptions,
   parseModelOptions,
   parseThinkingOptions,
   rpcRespond,
+  setSessionApproval,
   UNAVAILABLE_GROUP,
 } from './acp';
 
@@ -302,6 +304,79 @@ describe('parseThinkingOptions', () => {
     expect(
       parseThinkingOptions([{ id: 'reasoning', type: 'select', options: [] }]),
     ).toBeNull();
+  });
+});
+
+describe('parseApprovalOptions', () => {
+  it('reads a boolean option named approval', () => {
+    const parsed = parseApprovalOptions([
+      ...options([]),
+      {
+        id: 'approval',
+        name: 'Ask before running tools',
+        category: '_approval',
+        type: 'boolean',
+        currentValue: false,
+      },
+    ]);
+    expect(parsed).toEqual({ configId: 'approval', currentValue: false });
+  });
+
+  it('recognises the custom category when the id differs', () => {
+    expect(
+      parseApprovalOptions([
+        {
+          id: 'confirm',
+          name: 'Confirm',
+          category: '_approval',
+          type: 'boolean',
+          currentValue: true,
+        },
+      ]),
+    ).toEqual({ configId: 'confirm', currentValue: true });
+  });
+
+  it('reports no switch when the agent offered none', () => {
+    expect(parseApprovalOptions(undefined)).toBeNull();
+    expect(parseApprovalOptions(options([]))).toBeNull();
+    expect(
+      parseApprovalOptions([
+        { id: 'approval', type: 'select', currentValue: 'ask' },
+      ]),
+    ).toBeNull();
+  });
+});
+
+describe('setSessionApproval', () => {
+  it('sends a boolean config value and returns the whole option set', async () => {
+    bridge.reply = {
+      configOptions: [
+        ...options([], ''),
+        {
+          id: 'approval',
+          name: 'Ask before running tools',
+          category: '_approval',
+          type: 'boolean',
+          currentValue: false,
+        },
+      ],
+    };
+
+    const result = await setSessionApproval('S1', 'approval', false);
+
+    expect(bridge.last).toEqual({
+      method: 'session/set_config_option',
+      params: {
+        sessionId: 'S1',
+        configId: 'approval',
+        type: 'boolean',
+        value: false,
+      },
+    });
+    expect(result.approval).toEqual({
+      configId: 'approval',
+      currentValue: false,
+    });
   });
 });
 

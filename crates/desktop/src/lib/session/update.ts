@@ -223,14 +223,17 @@ export function applyUpdate(
   // whole option set comes with it, so the lists and the selections cannot
   // disagree.
   if (kind === 'config_option_update') {
-    const { model, thinking } = parseSessionOptions(update.configOptions);
-    // An agent may offer thinking without a model selector, so both have to be
-    // absent before the update is nothing this client renders.
-    if (!model && !thinking) return null;
+    const { model, thinking, approval } = parseSessionOptions(
+      update.configOptions,
+    );
+    // An agent may offer any subset, so every option this client renders has
+    // to be absent before the update is nothing to apply.
+    if (!model && !thinking && !approval) return null;
     return {
       ...session,
       model,
       thinking,
+      approval,
       updatedAt: historical ? session.updatedAt : Date.now(),
     };
   }

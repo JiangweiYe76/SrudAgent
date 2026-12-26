@@ -79,6 +79,13 @@ const en = {
     'Switch back to Workspace write, or end the session, to leave this mode.',
   'sandbox.enableFullAccess': 'Enable full access',
 
+  'approval.ask': 'Ask before tools',
+  'approval.auto': 'Run without asking',
+  'approval.hintAsk':
+    'Writing and command tool calls wait for your approval. Applies to this session.',
+  'approval.hintAuto':
+    'Writing and command tool calls run without asking. The sandbox still applies.',
+
   'empty.startChat': 'Start a new chat',
   'empty.loadingSession': 'Loading conversation…',
 

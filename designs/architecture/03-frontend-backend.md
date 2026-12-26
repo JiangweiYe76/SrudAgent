@@ -80,7 +80,7 @@ If `session/list` returns nothing, the store creates one local draft with no `ba
    - flushes buffered streamed updates, then replaces the transcript with the response copy (`_meta.srud.history`);
    - applies compaction state (`_meta.srud.compaction`, `compactionAfterTurns`);
    - seeds the sequence counter from `_meta.srud.lastSeq`;
-   - applies the model, thinking, and sandbox selectors from the response;
+   - applies the model, thinking, approval, and sandbox selectors from the response;
    - closes replayed turns named in `turns`; a turn absent from `turns` stays open.
 6. A `SESSION_NOT_FOUND` (`-32002`) reply removes the row; any other failure stores `loadError`.
 
@@ -93,7 +93,7 @@ The first prompt in a draft calls `session/new` with `{ cwd, mcpServers }`:
 - `cwd` is the directory chosen in the workspace picker, or the empty string. The agent treats an empty or unusable path as "not chosen" and creates a workspace under `$SRUD_HOME/workspaces/<session-id>`.
 - `mcpServers` is the current MCP catalog from `_srud/unstable/mcp/list`.
 
-The reply carries `sessionId`, `configOptions` (model and thinking selectors), `modes` (sandbox modes), and `_meta.srud.cwd` (the directory the session actually works in). The store then applies the draft's model/thinking choices through `session/set_config_option` if they differ from the defaults, and sends `session/prompt`.
+The reply carries `sessionId`, `configOptions` (model, thinking, and approval options), `modes` (sandbox modes), and `_meta.srud.cwd` (the directory the session actually works in). The store then applies the draft's model/thinking/approval choices through `session/set_config_option` if they differ from the defaults, and sends `session/prompt`.
 
 ### 2.4 Deleting and closing
 

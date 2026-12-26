@@ -228,6 +228,12 @@ impl SessionManager {
                 what: "the session's sandbox level".into(),
                 source: std::io::Error::other(source),
             })?;
+        log.record(&SessionEvent::approval(session.approval()))
+            .await
+            .map_err(|source| CreateError::Log {
+                what: "the session's approval choice".into(),
+                source: std::io::Error::other(source),
+            })?;
 
         // Recorded only when there is one, so a session that was offered no model
         // carries no record at all rather than a `null` a reader would have to
@@ -328,6 +334,7 @@ impl SessionManager {
         ));
         seed_lost_jobs(&session, &loaded.history);
         session.set_sandbox(loaded.sandbox);
+        session.set_approval(loaded.approval);
         self.sessions
             .lock()
             .expect("session map lock poisoned")
@@ -433,6 +440,8 @@ impl SessionManager {
         }
         let sandbox = SandboxLevel::default();
         SessionLog::record(&log, &SessionEvent::sandbox(sandbox)).await?;
+        let approval = true;
+        SessionLog::record(&log, &SessionEvent::approval(approval)).await?;
 
         let session = Arc::new(Session::restored(
             session_id,
@@ -442,6 +451,7 @@ impl SessionManager {
             loaded.next_turn,
         ));
         session.set_sandbox(sandbox);
+        session.set_approval(approval);
         let wire_id = SessionId::new(session_id.to_string());
         self.sessions
             .lock()

@@ -147,6 +147,7 @@ pub fn describe(entry: &SessionEvent) -> String {
         SessionEvent::Model { .. } => "the model choice".into(),
         SessionEvent::Thinking { .. } => "the thinking level".into(),
         SessionEvent::Sandbox { .. } => "the sandbox level".into(),
+        SessionEvent::Approval { .. } => "the approval choice".into(),
         SessionEvent::TurnStarted { turn_id } => format!("the start of turn {turn_id}"),
         SessionEvent::StepStarted { turn_id, step } => {
             format!("the start of step {step} in turn {turn_id}")
