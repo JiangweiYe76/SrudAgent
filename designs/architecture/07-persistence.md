@@ -20,7 +20,7 @@ $SRUD_HOME/
 ├── providers.json                     provider catalog (format version 1)
 ├── mcp.json                           MCP server catalog
 ├── tools.json                         tool policy
-└── settings.json                      desktop window settings (Tauri shell)
+└── settings.json                      desktop settings (Tauri shell)
 ```
 
 - Logs are filed under the local creation date of the session, not the date of each turn. The filename timestamp is local time; each record's `time` field is UTC.
@@ -156,7 +156,7 @@ The source log is not modified. The fork shares the source's `cwd` and is indepe
 | `providers.json` | `ProviderStore` (`crates/server/src/providers/`) | `{ "version": 1, "default"?: "provider/model", "providers": [{ id, name, baseUrl, apiKey, models: [{ id, name?, modalities?, contextWindow?, thinking? }] }] }`. A missing file is empty; a wrong version or invalid document is a parse error. Writes go through a temp file plus rename and are restricted to mode `0600` on unix. See [08](08-provider-model-management.md). |
 | `mcp.json` | `McpStore` (`crates/server/src/agent/mcp_admin.rs`) | `{ "version": 1, "servers": [ ... ] }` with stdio or HTTP server specs. Writes use the same temp-plus-rename pattern. See [mcp/README.md](../mcp/README.md). |
 | `tools.json` | `tools_config::load` | `{ "deny": [ToolId], "overridable": [ToolId] }`. Unknown keys are refused; missing file means no restrictions. Read at agent setup; not rewritten by the agent. See [tools/README.md](../tools/README.md). |
-| `settings.json` | desktop Tauri shell (`crates/desktop/src-tauri/src/settings.rs`) | Window settings written through `settings_save`; not part of the agent. |
+| `settings.json` | desktop Tauri shell (`crates/desktop/src-tauri/src/settings.rs`) | Desktop settings written through `settings_save`: appearance, shortcuts, and `maxParallelToolCalls`, which the shell forwards to the agent's runtime. |
 
 ## 7. Shutdown and unfinished turns
 

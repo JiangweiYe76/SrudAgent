@@ -1,5 +1,6 @@
 //! End-to-end tests for the turn loop against a scripted model.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -2108,5 +2109,124 @@ async fn switching_the_sandbox_mode_updates_the_context() {
                     && content.contains("<sandbox>workspace-write</sandbox>")
         )),
         "the model is told the mode changed back"
+    );
+}
+
+struct SlowRead {
+    active: Arc<AtomicUsize>,
+    peak: Arc<AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl Tool for SlowRead {
+    fn name(&self) -> &str {
+        "slow"
+    }
+    fn description(&self) -> &str {
+        "Sleeps and reports the id it was given."
+    }
+    fn parameters(&self) -> serde_json::Value {
+        serde_json::json!({ "type": "object" })
+    }
+    async fn call(
+        &self,
+        _ctx: &ToolContext,
+        arguments: serde_json::Value,
+    ) -> Result<ToolOutcome, ToolError> {
+        let id = arguments["id"].as_str().unwrap_or("").to_owned();
+        let delay = arguments["delay_ms"].as_u64().unwrap_or(0);
+        let current = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak.fetch_max(current, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(delay)).await;
+        self.active.fetch_sub(1, Ordering::SeqCst);
+        Ok(ToolOutcome::success(id))
+    }
+}
+
+#[tokio::test]
+async fn read_only_tool_calls_run_in_parallel_and_record_in_order() {
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let mut tools = ToolRegistry::new();
+    tools
+        .register(RegisteredTool::builtin(
+            Risk::ReadOnly,
+            Arc::new(SlowRead {
+                active,
+                peak: Arc::clone(&peak),
+            }),
+        ))
+        .expect("unique name");
+    let client = Scripted::new(vec![
+        vec![
+            Ok(ModelEvent::ToolCall {
+                call_id: "c1".into(),
+                name: "slow".into(),
+                arguments: r#"{"id":"first","delay_ms":80}"#.into(),
+            }),
+            Ok(ModelEvent::ToolCall {
+                call_id: "c2".into(),
+                name: "slow".into(),
+                arguments: r#"{"id":"second","delay_ms":40}"#.into(),
+            }),
+            Ok(ModelEvent::ToolCall {
+                call_id: "c3".into(),
+                name: "slow".into(),
+                arguments: r#"{"id":"third","delay_ms":10}"#.into(),
+            }),
+            done(),
+        ],
+        vec![text("done"), done()],
+    ]);
+    let session = session();
+    let log = Volatile::new();
+
+    let result = srud_core::run_turn_with(
+        &session,
+        TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        },
+        srud_core::TurnOptions {
+            max_parallel_tool_calls: 3,
+            ..srud_core::TurnOptions::default()
+        },
+        client.as_ref(),
+        &tools,
+        &log,
+        &Recorder::default(),
+    )
+    .await
+    .expect("turn runs");
+
+    assert_eq!(result.reason, TurnEndReason::Completed);
+    assert!(
+        peak.load(Ordering::SeqCst) >= 2,
+        "read-only calls overlap instead of running one by one"
+    );
+    let state = session.state();
+    let history = state.history();
+    let outputs: Vec<(String, String)> = history
+        .iter()
+        .filter_map(|item| match item {
+            ResponseItem::FunctionCallOutput {
+                call_id, output, ..
+            } => Some((call_id.clone(), output.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        outputs
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect::<Vec<_>>(),
+        ["c1", "c2", "c3"]
+    );
+    assert_eq!(
+        outputs
+            .iter()
+            .map(|(_, out)| out.as_str())
+            .collect::<Vec<_>>(),
+        ["first", "second", "third"]
     );
 }

@@ -121,7 +121,7 @@ $SRUD_HOME/                         (SRUD_HOME overrides the default config dire
 ├── providers.json                  provider catalog and default model
 ├── mcp.json                        MCP server catalog
 ├── tools.json                      built-in tool policy (optional)
-└── settings.json                   desktop window settings (written by the Tauri shell)
+└── settings.json                   desktop settings (written by the Tauri shell)
 ```
 
 - **Session log**: append-only JSONL, written before the corresponding notification is emitted. Reload and repair rules are in [07-persistence.md](07-persistence.md).

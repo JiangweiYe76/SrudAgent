@@ -4,7 +4,7 @@ use crate::tools::ToolRegistry;
 use crate::types::TurnEndReason;
 
 use super::lifecycle::{drain_job_notices, drain_steers};
-use super::step::{run_step, StepOutcome, TokenTiming};
+use super::step::{run_step, StepOutcome, StepPolicy, TokenTiming};
 use super::{Journal, TurnFailure};
 
 /// The loop proper, separated so the caller always emits a terminator.
@@ -15,6 +15,7 @@ pub(super) async fn drive(
     cancel: &tokio_util::sync::CancellationToken,
     instruction: &str,
     sandbox: &srud_sandbox::SandboxPolicy,
+    max_parallel_tool_calls: usize,
 ) -> TurnFailure {
     let mut step: u32 = 0;
     loop {
@@ -52,7 +53,10 @@ pub(super) async fn drive(
             tools,
             cancel,
             request,
-            sandbox,
+            StepPolicy {
+                sandbox,
+                max_parallel_tool_calls,
+            },
             &mut timing,
         )
         .await;

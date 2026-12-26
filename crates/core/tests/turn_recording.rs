@@ -1052,6 +1052,105 @@ async fn a_batch_whose_record_fails_answers_what_it_already_took() {
 }
 
 #[tokio::test]
+async fn a_refused_result_is_retried_as_unanswered_for_its_own_call() {
+    // The log refuses the first result once and takes the retry. The call the
+    // result belonged to is answered like the ones behind it would be: a
+    // `FunctionCall` left without an output is the shape a provider rejects.
+    struct RefusesTheFirstResult {
+        results: Mutex<usize>,
+    }
+
+    #[async_trait]
+    impl SessionLog for RefusesTheFirstResult {
+        async fn record(&self, entry: &SessionEvent) -> Result<(), RecordError> {
+            if let SessionEvent::Item {
+                item: ResponseItem::FunctionCallOutput { .. },
+                ..
+            } = entry
+            {
+                let mut results = self.results.lock().expect("result count lock");
+                *results += 1;
+                if *results == 1 {
+                    return Err(RecordError::Io {
+                        what: "the result".into(),
+                        source: std::io::Error::other("no space left on device"),
+                    });
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let log = RefusesTheFirstResult {
+        results: Mutex::new(0),
+    };
+    let timeline = Timeline::default();
+    let session = session();
+    let model = Scripted::new(vec![vec![
+        ModelEvent::ToolCallNamed {
+            call_id: "c1".into(),
+            name: "echo".into(),
+        },
+        ModelEvent::ToolCall {
+            call_id: "c1".into(),
+            name: "echo".into(),
+            arguments: r#"{"text":"a"}"#.into(),
+        },
+        ModelEvent::Done,
+    ]]);
+
+    let result = run_turn(
+        &session,
+        TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        },
+        &model,
+        &tools(),
+        &log,
+        &timeline,
+    )
+    .await
+    .expect("the turn ends rather than panicking");
+
+    assert_eq!(result.reason, TurnEndReason::Error);
+
+    let state = session.state();
+    let history = state.history();
+    let outputs: Vec<&str> = history
+        .iter()
+        .filter_map(|item| match item {
+            ResponseItem::FunctionCallOutput { call_id, .. } => Some(call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        outputs,
+        vec!["c1"],
+        "the refused call is answered by the unanswered retry"
+    );
+
+    let closed: Vec<String> = timeline
+        .events
+        .lock()
+        .expect("timeline lock")
+        .iter()
+        .filter_map(|event| match event {
+            Event::ToolCallEnd {
+                call_id, result, ..
+            } => Some(format!("{call_id}:{}", result.is_error)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        closed,
+        vec!["c1:true"],
+        "the client sees the call closed: {:?}",
+        timeline.kinds()
+    );
+}
+
+#[tokio::test]
 async fn a_refused_turn_end_still_announces_the_ending() {
     // The asymmetry, deliberately: a log one record short is recoverable, while a
     // turn left open on the wire is not — the caller waits on it to close.

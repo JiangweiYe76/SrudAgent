@@ -53,7 +53,7 @@ impl Default for Appearance {
 }
 
 /// Everything `settings.json` holds.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// The theme and the zoom.
@@ -62,6 +62,19 @@ pub struct Settings {
     /// parses a chord, so an entry it cannot read is ignored there rather than
     /// rejected here.
     pub shortcuts: BTreeMap<String, String>,
+    /// How many read-only tool calls one step may run at the same time.
+    #[serde(rename = "maxParallelToolCalls")]
+    pub max_parallel_tool_calls: usize,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            appearance: Appearance::default(),
+            shortcuts: BTreeMap::new(),
+            max_parallel_tool_calls: srud_core::DEFAULT_MAX_PARALLEL_TOOL_CALLS,
+        }
+    }
 }
 
 /// Reads the settings file.
@@ -167,10 +180,13 @@ mod tests {
                 zoom: 1.5,
             },
             shortcuts: BTreeMap::from([("session.new".to_owned(), "mod+alt+n".to_owned())]),
+            max_parallel_tool_calls: 4,
         };
 
         write(&path, &settings).expect("the file can be written");
 
+        let text = std::fs::read_to_string(&path).expect("the file can be read");
+        assert!(text.contains(r#""maxParallelToolCalls": 4"#));
         assert_eq!(read(&path), Some(settings));
         let _ = std::fs::remove_file(&path);
     }
@@ -197,6 +213,7 @@ mod tests {
                     zoom: 1.0,
                 },
                 shortcuts: BTreeMap::new(),
+                max_parallel_tool_calls: srud_core::DEFAULT_MAX_PARALLEL_TOOL_CALLS,
             })
         );
         let _ = std::fs::remove_file(&path);

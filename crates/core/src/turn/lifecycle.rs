@@ -81,7 +81,7 @@ pub async fn run_turn_after(
 /// for itself, such as the skill catalog: they describe configuration that is
 /// not history, so they belong with the other blocks rather than in the turn's
 /// input.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy)]
 pub struct TurnOptions<'a> {
     /// The history mark this turn answers, when its input is already recorded.
     pub opening: Option<usize>,
@@ -99,6 +99,24 @@ pub struct TurnOptions<'a> {
     /// block the job board queued. A wake turn with no completion waiting
     /// records nothing and drives no request.
     pub wake: bool,
+    /// How many read-only tool calls a step runs at the same time.
+    ///
+    /// Writes, executions, network calls, and tools of unknown risk always run
+    /// one at a time; only consecutive read-only calls are batched. Zero is
+    /// treated as one.
+    pub max_parallel_tool_calls: usize,
+}
+
+impl Default for TurnOptions<'_> {
+    fn default() -> Self {
+        Self {
+            opening: None,
+            sections: &[],
+            model: None,
+            wake: false,
+            max_parallel_tool_calls: super::DEFAULT_MAX_PARALLEL_TOOL_CALLS,
+        }
+    }
 }
 
 /// Runs one turn with the options the caller chooses.
@@ -119,6 +137,7 @@ pub async fn run_turn_with(
     let opening = options.opening;
     let model = options.model;
     let wake = options.wake;
+    let max_parallel_tool_calls = options.max_parallel_tool_calls;
 
     let guard = session.begin_turn().ok_or(TurnError::Busy)?;
     let cancel = guard.cancellation();
@@ -247,7 +266,16 @@ pub async fn run_turn_with(
         });
     }
 
-    let failure = drive(&journal, client, tools, &cancel, &instruction, &sandbox).await;
+    let failure = drive(
+        &journal,
+        client,
+        tools,
+        &cancel,
+        &instruction,
+        &sandbox,
+        max_parallel_tool_calls,
+    )
+    .await;
 
     // The end is announced even when it could not be recorded. A log one record
     // short is recoverable; a turn left open on the wire is not, because the

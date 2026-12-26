@@ -35,7 +35,7 @@ Conventions:
 
 ## 2. Registry, sources, and policy
 
-`ToolRegistry` stores tools by model-visible name in sorted order. `register` refuses duplicates; `definitions()` returns schema entries sorted by name; `dispatch` looks up the tool, runs `validate`, then `call`. The offered set does not change with the sandbox mode; write tools stay visible and are refused at execution time.
+`ToolRegistry` stores tools by model-visible name in sorted order. `register` refuses duplicates; `definitions()` returns schema entries sorted by name; `dispatch` looks up the tool, runs `validate`, then `call`. The offered set does not change with the sandbox mode; write tools stay visible and are refused at execution time. Within a step, consecutive `Risk::ReadOnly` calls may run concurrently up to `max_parallel_tool_calls`; all other risks run serially.
 
 Each registration records a `ToolSource` and a `Risk`:
 
@@ -167,5 +167,4 @@ MCP tools are registered with `ToolSource::Mcp(server)` and `Risk::Unknown` unde
 
 - Approval prompts before a tool runs (`session/request_permission` is never sent).
 - Plugin-provided tools (`ToolSource::Plugin` exists in the type model; no plugin host loads them).
-- Parallel execution of tool calls within a step; calls run sequentially in the order issued.
 - A per-tool timeout other than the shell tool's.

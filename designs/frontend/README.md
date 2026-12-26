@@ -42,7 +42,7 @@ Actions include `init`, `select`, `addSession`, `setWorkspace`, `sendTurn`, `que
 
 ### 2.3 Settings and shortcuts
 
-`settings.ts` reads `settings.json` once before first render (`loadSettings`) and writes through a serialized queue (`saveAppearance`, `saveShortcuts`). The document holds `appearance: { theme: 'light' | 'dark' | 'system', zoom }` and `shortcuts: Record<actionId, binding>`. Missing or invalid fields normalize to defaults. Without a Tauri host, the same document lives in `localStorage` (`srud.settings`).
+`settings.ts` reads `settings.json` once before first render (`loadSettings`) and writes through a serialized queue (`saveAppearance`, `saveShortcuts`, `saveMaxParallelToolCalls`). The document holds `appearance: { theme: 'light' | 'dark' | 'system', zoom }`, `shortcuts: Record<actionId, binding>`, and `maxParallelToolCalls` (default 10, clamped to 1–64). Missing or invalid fields normalize to defaults. Without a Tauri host, the same document lives in `localStorage` (`srud.settings`).
 
 ## 3. A session on screen
 

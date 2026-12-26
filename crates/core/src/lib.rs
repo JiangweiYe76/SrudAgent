@@ -54,7 +54,10 @@ pub use tools::{
     Diagnostic, DuplicateTool, RegisteredTool, Risk, Selection, Tool, ToolContext, ToolDefinition,
     ToolDescriptor, ToolError, ToolId, ToolOutcome, ToolPolicy, ToolRegistry, ToolSource,
 };
-pub use turn::{run_turn, run_turn_after, run_turn_with, TurnError, TurnOptions, TurnResult};
+pub use turn::{
+    run_turn, run_turn_after, run_turn_with, TurnError, TurnOptions, TurnResult,
+    DEFAULT_MAX_PARALLEL_TOOL_CALLS,
+};
 pub use types::{
     Event, EventSink, Op, ResponseItem, Role, SessionId, TurnEndReason, TurnId, TurnInput,
 };

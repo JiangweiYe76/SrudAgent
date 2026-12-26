@@ -198,6 +198,18 @@ impl Agent {
         }
     }
 
+    /// Sets how many read-only tool calls one step may run at the same time.
+    #[must_use]
+    pub fn with_max_parallel_tool_calls(self, value: usize) -> Self {
+        self.runtime.set_max_parallel_tool_calls(value);
+        self
+    }
+
+    /// Changes the parallel tool call limit for later steps.
+    pub fn set_max_parallel_tool_calls(&self, value: usize) {
+        self.runtime.set_max_parallel_tool_calls(value);
+    }
+
     /// Gives the agent the MCP server file its `_srud/unstable/mcp/*` methods
     /// read and write.
     ///

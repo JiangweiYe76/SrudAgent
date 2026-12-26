@@ -3,17 +3,27 @@ import {
   Boxes,
   Info,
   Keyboard,
+  Minus,
   Monitor,
   Moon,
   Palette,
+  Plus,
+  SlidersHorizontal,
   Sun,
   type LucideIcon,
 } from 'lucide-react';
 import { t } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
+import { Button } from '@/components/ui/button';
+import { Field } from '@/components/ui/field';
 import { Modal, ModalContent } from '@/components/ui/modal';
 import { ProvidersPanel } from '@/components/ProvidersPanel';
 import { ShortcutsPanel } from '@/components/ShortcutsPanel';
+import {
+  MAX_PARALLEL_TOOL_CALLS,
+  maxParallelToolCalls,
+  saveMaxParallelToolCalls,
+} from '@/lib/settings';
 import { useThemeStore, type ThemeMode } from '@/lib/theme';
 import { percentOf, useZoomStore, ZOOM_LEVELS } from '@/lib/zoom';
 
@@ -22,7 +32,7 @@ interface SettingsModalProps {
   onClose: () => void;
 }
 
-type Section = 'appearance' | 'shortcuts' | 'models' | 'about';
+type Section = 'advanced' | 'appearance' | 'shortcuts' | 'models' | 'about';
 
 const SECTIONS: {
   id: Section;
@@ -32,6 +42,7 @@ const SECTIONS: {
   { id: 'appearance', label: 'settings.appearance', Icon: Palette },
   { id: 'shortcuts', label: 'settings.shortcuts', Icon: Keyboard },
   { id: 'models', label: 'settings.models', Icon: Boxes },
+  { id: 'advanced', label: 'settings.advanced', Icon: SlidersHorizontal },
   { id: 'about', label: 'settings.about', Icon: Info },
 ];
 
@@ -47,6 +58,7 @@ const THEME_OPTIONS: {
 
 // The heading over each section's own content.
 const TITLES: Record<Section, Parameters<typeof t>[0]> = {
+  advanced: 'settings.advanced',
   appearance: 'settings.appearance',
   shortcuts: 'settings.shortcuts',
   models: 'settings.models',
@@ -62,6 +74,29 @@ export const SettingsModal = memo(function SettingsModal({
   const level = useZoomStore((s) => s.level);
   const setLevel = useZoomStore((s) => s.setLevel);
   const [section, setSection] = useState<Section>('appearance');
+  const [maxParallel, setMaxParallel] = useState(() =>
+    String(maxParallelToolCalls()),
+  );
+
+  /** Clamps the typed value and saves it when it differs from the stored one. */
+  const commitMaxParallel = (raw: string) => {
+    const value = Number(raw);
+    const next = Number.isFinite(value)
+      ? Math.min(Math.max(Math.trunc(value), 1), MAX_PARALLEL_TOOL_CALLS)
+      : maxParallelToolCalls();
+    setMaxParallel(String(next));
+    if (next !== maxParallelToolCalls()) {
+      void saveMaxParallelToolCalls(next);
+    }
+  };
+
+  const stepMaxParallel = (delta: number) => {
+    const value = Number(maxParallel);
+    const current = Number.isFinite(value)
+      ? Math.min(Math.max(Math.trunc(value), 1), MAX_PARALLEL_TOOL_CALLS)
+      : maxParallelToolCalls();
+    commitMaxParallel(String(current + delta));
+  };
 
   return (
     <Modal open={open} onOpenChange={(next) => !next && onClose()}>
@@ -94,7 +129,57 @@ export const SettingsModal = memo(function SettingsModal({
               {t(TITLES[section])}
             </span>
 
-            {section === 'appearance' ? (
+            {section === 'advanced' ? (
+              <div className="mt-3 min-h-0 flex-1 overflow-y-auto">
+                <Field
+                  as="div"
+                  label={t('settings.parallelToolCalls')}
+                  hint={
+                    <span className="text-xs text-muted-foreground">
+                      {t('settings.parallelToolCalls.hint')}
+                    </span>
+                  }
+                >
+                  <div className="mt-1 flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="icon"
+                      aria-label={t('settings.parallelToolCalls.decrease')}
+                      disabled={Number(maxParallel) <= 1}
+                      onClick={() => stepMaxParallel(-1)}
+                      className="rounded-md text-muted-foreground"
+                    >
+                      <Minus className="h-3.5 w-3.5" />
+                    </Button>
+                    <input
+                      type="number"
+                      min={1}
+                      max={MAX_PARALLEL_TOOL_CALLS}
+                      value={maxParallel}
+                      aria-label={t('settings.parallelToolCalls')}
+                      onChange={(event) => setMaxParallel(event.target.value)}
+                      onBlur={() => commitMaxParallel(maxParallel)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') event.currentTarget.blur();
+                      }}
+                      className="h-8 w-16 rounded-md border border-border bg-background text-center text-[13px] outline-none transition-colors [appearance:textfield] focus-visible:border-accent [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="icon"
+                      aria-label={t('settings.parallelToolCalls.increase')}
+                      disabled={Number(maxParallel) >= MAX_PARALLEL_TOOL_CALLS}
+                      onClick={() => stepMaxParallel(1)}
+                      className="rounded-md text-muted-foreground"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                </Field>
+              </div>
+            ) : section === 'appearance' ? (
               <div className="mt-3 min-h-0 flex-1 overflow-y-auto">
                 <div className="flex flex-col gap-6">
                   <div className="flex flex-col gap-3">
