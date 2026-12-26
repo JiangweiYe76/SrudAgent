@@ -2,8 +2,9 @@
 //! over the command/event protocol defined by `srud_protocol::transport::tauri`.
 //!
 //! The webview sends JSON-RPC requests through `rpc_request` and client
-//! notifications through `rpc_client_notify`; every agent notification is
-//! forwarded on the `rpc_notify` event.
+//! notifications through `rpc_client_notify`; every agent notification and
+//! every request the agent starts are forwarded on the `rpc_notify` event, and
+//! the webview answers a reverse request through `rpc_respond`.
 //!
 //! # Where the model comes from
 //!
@@ -27,12 +28,12 @@ use serde_json::Value;
 use srud_client::openai::{ChatClient, ClientConfig};
 use srud_core::client::{ModelClient, ModelError};
 use srud_protocol::acp::{
-    AcpError, JsonRpcMessage, Notification, RequestId, Response, SessionNotification,
+    AcpError, JsonRpcMessage, Notification, Request, RequestId, Response, SessionNotification,
 };
 use srud_protocol::error::{INTERNAL_ERROR, INVALID_PARAMS};
 use srud_protocol::srud::methods::Modality;
 use srud_protocol::transport::tauri::{
-    NotifyBody, RpcClientNotification, RpcNotify, RpcRequest, RPC_NOTIFY_EVENT,
+    NotifyBody, RpcClientNotification, RpcNotify, RpcRequest, RpcRespond, RPC_NOTIFY_EVENT,
 };
 use srud_server::{
     config, load_tool_policy, standard_tools, Agent, McpStore, Model, ModelFactory, ModelProviders,
@@ -196,6 +197,33 @@ fn notification_payload<T: serde::Serialize>(notification: Notification<T>) -> R
 /// Forwards one agent notification to the webview as `rpc_notify`.
 fn emit_notify(app: &AppHandle, notification: Notification<SessionNotification>) {
     let _ = app.emit(RPC_NOTIFY_EVENT, &notify_payload(notification));
+}
+
+/// Builds the `rpc_notify` payload for a request the agent starts.
+///
+/// A reverse request such as `session/request_permission`: a JSON-RPC request
+/// with an `id` the webview answers through `rpc_respond`, on the same event
+/// as notifications, which it tells apart by that id.
+fn request_payload(request: Request<Value>) -> RpcNotify {
+    RpcNotify::wrap(NotifyBody::Request(request))
+}
+
+/// Streams every request the agent starts to the webview for the app's lifetime.
+fn spawn_request_pump(app: AppHandle, agent: &Agent) {
+    let mut rx = agent.subscribe_requests();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(request) => {
+                    let _ = app.emit(RPC_NOTIFY_EVENT, &request_payload(request));
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                    eprintln!("srud: request stream lagged, {skipped} request(s) dropped");
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
 }
 
 /// Streams every agent notification to the webview for the app's lifetime.
@@ -395,6 +423,16 @@ async fn rpc_client_notify(
     payload: RpcClientNotification,
 ) -> Result<(), String> {
     state.0.handle_notification(payload).await;
+    Ok(())
+}
+
+/// Handles the webview's answer to a request the agent sent.
+///
+/// An answer nothing is waiting on is ignored by the agent; the Tauri `Result`
+/// only reports transport failures.
+#[tauri::command]
+fn rpc_respond(state: State<'_, AgentState>, payload: RpcRespond) -> Result<(), String> {
+    state.0.handle_response(payload);
     Ok(())
 }
 
@@ -686,6 +724,7 @@ pub fn run() {
             let agent = build_agent(store);
             spawn_notify_pump(app.handle().clone(), &agent);
             spawn_status_pump(app.handle().clone(), &agent);
+            spawn_request_pump(app.handle().clone(), &agent);
             app.manage(AgentState(agent));
             app.manage(ShutdownState::default());
             #[cfg(target_os = "linux")]
@@ -695,6 +734,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             rpc_request,
             rpc_client_notify,
+            rpc_respond,
             settings_load,
             settings_save,
             read_image_file,
@@ -904,6 +944,24 @@ mod tests {
         assert_eq!(chunk["method"], json!("session/update"));
         assert_eq!(chunk["params"]["sessionId"], json!(session_id));
         assert_eq!(chunk["params"]["update"]["content"]["text"], json!("Hello"));
+    }
+
+    #[test]
+    fn a_reverse_request_travels_on_rpc_notify_with_its_id() {
+        let payload = request_payload(Request {
+            id: RequestId::Number(7),
+            method: "session/request_permission".into(),
+            params: Some(json!({
+                "sessionId": "s",
+                "toolCall": { "toolCallId": "c1" },
+                "options": [],
+            })),
+        });
+        let value = serde_json::to_value(payload).unwrap();
+        assert_eq!(value["jsonrpc"], json!("2.0"));
+        assert_eq!(value["id"], json!(7));
+        assert_eq!(value["method"], json!("session/request_permission"));
+        assert_eq!(value["params"]["toolCall"]["toolCallId"], json!("c1"));
     }
 
     #[test]
