@@ -14,19 +14,23 @@ const bridge = vi.hoisted(() => ({
   // MCP servers, say.
   byMethod: {} as Record<string, unknown>,
   last: null as null | { method: string; params: Record<string, unknown> },
+  calls: [] as { cmd: string; args: unknown }[],
 }));
 vi.mock('@tauri-apps/api/core', () => ({
-  invoke: async (_cmd: string, args?: unknown) => {
+  invoke: async (cmd: string, args?: unknown) => {
+    bridge.calls.push({ cmd, args });
     const payload = (
       args as {
         payload: {
           id: number;
-          method: string;
-          params: Record<string, unknown>;
+          method?: string;
+          params?: Record<string, unknown>;
         };
       }
     ).payload;
-    bridge.last = { method: payload.method, params: payload.params };
+    // The answer to an agent request has no method: the call is the payload.
+    if (!payload.method) return {};
+    bridge.last = { method: payload.method, params: payload.params ?? {} };
     return {
       jsonrpc: '2.0',
       id: payload.id,
@@ -51,6 +55,7 @@ import {
   newSession,
   parseModelOptions,
   parseThinkingOptions,
+  rpcRespond,
   UNAVAILABLE_GROUP,
 } from './acp';
 
@@ -554,6 +559,21 @@ describe('listProviders', () => {
       undefined,
       undefined,
       undefined,
+    ]);
+  });
+});
+
+describe('answers to agent requests', () => {
+  it('sends the answer back by the id the agent used', async () => {
+    bridge.calls.length = 0;
+    await rpcRespond(7, { outcome: { outcome: 'cancelled' } });
+    expect(bridge.calls).toEqual([
+      {
+        cmd: 'rpc_respond',
+        args: {
+          payload: { id: 7, result: { outcome: { outcome: 'cancelled' } } },
+        },
+      },
     ]);
   });
 });

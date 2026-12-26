@@ -60,15 +60,20 @@ export class RpcFailure extends Error {
   }
 }
 
+/** A JSON-RPC id: the one the agent attaches to a request it starts. */
+export type RequestId = number | string;
+
 interface RpcNotifyEnvelope {
   jsonrpc: string;
+  id?: RequestId;
   method?: string;
   params?: Json;
 }
 
-// A notification's method and params. The method is what tells a
-// `session/update` from one of SrudAgent's own notifications.
-type NotifyHandler = (method: string, params: Json) => void;
+// A notification's method and params, or a request's id when the agent is
+// asking rather than telling. The method is what tells a `session/update`
+// from one of SrudAgent's own notifications.
+type NotifyHandler = (method: string, params: Json, id?: RequestId) => void;
 
 let seq = 0;
 let listening = false;
@@ -123,7 +128,7 @@ async function ensureListening(): Promise<void> {
       console.warn('rpc_notify dropped', JSON.stringify(msg).slice(0, 200));
       return;
     }
-    handler(msg.method, (msg.params ?? {}) as Json);
+    handler(msg.method, (msg.params ?? {}) as Json, msg.id);
   });
 }
 
@@ -140,6 +145,13 @@ export async function rpcRequest(method: string, params: Json): Promise<Json> {
       reply.error.data,
     );
   return (reply.result ?? {}) as Json;
+}
+
+// Answers a request the agent started. The turn that asked waits until this
+// arrives; the payload is the method's own result object.
+export async function rpcRespond(id: RequestId, result: Json): Promise<void> {
+  await ensureListening();
+  await invoke('rpc_respond', { payload: { id, result } });
 }
 
 // Sends a JSON-RPC notification. Notifications have no reply; the agent

@@ -113,6 +113,13 @@ const en = {
   'turn.retry': 'Retry',
   'turn.retryFailed': 'Could not re-answer this turn.',
   'turn.stopFailed': 'Could not stop the turn.',
+  'permission.title': 'Allow this tool call?',
+  'permission.question':
+    'The agent wants to run a tool that changes files, runs a command, or uses the network.',
+  'permission.allowOnce': 'Allow once',
+  'permission.allowAlways': 'Always allow',
+  'permission.rejectOnce': 'Reject',
+  'permission.rejectAlways': 'Always reject',
   'turn.error.title': 'The model request failed',
   'turn.error.authTitle': 'Provider sign-in required',
   'turn.error.rateTitle': 'Too many requests',

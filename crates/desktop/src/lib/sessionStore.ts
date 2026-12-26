@@ -81,6 +81,7 @@ import {
   setThinkingOf,
 } from './session/settings';
 import { applyUpdate, withoutOutput } from './session/update';
+import { permissionPromptOf, usePermissionStore } from './permissionStore';
 
 export {
   attachmentsFor,
@@ -197,7 +198,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
       try {
         await initialize();
-        onNotify((method, params) => {
+        onNotify((method, params, id) => {
+          if (method === 'session/request_permission') {
+            const prompt =
+              id === undefined ? null : permissionPromptOf(id, params);
+            if (prompt) usePermissionStore.getState().ask(prompt);
+            return;
+          }
           if (method === SRUD_SESSION_MCP_STATUS) {
             applyMcpStatus(params);
             return;
@@ -544,6 +551,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   stopTurn: () => {
     const session = get().sessions.find((s) => s.id === get().activeId);
     if (!isBusy(session) || !session?.backendId) return;
+    // A pending approval belongs to the turn being stopped: the prompt turn
+    // is cancelled, and ACP asks the client to answer its waiting permission
+    // request with `cancelled`.
+    usePermissionStore.getState().cancelSession(session.backendId);
     // The turn is not closed here: `session/cancel` only signals the token, and
     // the open `session/prompt` is what resolves it, as `interrupted`.
     void cancelTurn(session.backendId).catch(() => {

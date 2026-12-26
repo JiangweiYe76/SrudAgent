@@ -15,6 +15,7 @@ import { ModelSelect } from './components/ModelSelect';
 import { ThinkingSelect } from './components/ThinkingSelect';
 import { WorkspaceSelect } from './components/WorkspaceSelect';
 import { FullAccessModal } from './components/FullAccessModal';
+import { PermissionDialog } from './components/PermissionDialog';
 import { SettingsModal } from './components/SettingsModal';
 import { ErrorPanel, type ErrorRow } from './components/ErrorPanel';
 import {
@@ -552,6 +553,7 @@ function App() {
         onClose={onFullAccessClose}
         onConfirm={onFullAccessConfirm}
       />
+      <PermissionDialog />
       <Toaster theme={theme} position="top-center" />
     </div>
   );
