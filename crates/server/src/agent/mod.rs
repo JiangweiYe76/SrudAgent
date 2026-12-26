@@ -84,6 +84,7 @@ mod mcp_admin;
 mod methods;
 mod mode;
 mod model;
+mod permission;
 mod provider;
 mod restore;
 mod runtime;
@@ -227,6 +228,18 @@ impl Agent {
         self.runtime.hub.subscribe()
     }
 
+    /// Subscribes to the requests the agent sends to the client.
+    ///
+    /// These are reverse JSON-RPC requests — currently
+    /// `session/request_permission` — each with an id the client answers
+    /// through [`Agent::handle_response`].
+    #[must_use]
+    pub fn subscribe_requests(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<srud_protocol::acp::Request<Value>> {
+        self.runtime.hub.subscribe_requests()
+    }
+
     /// Subscribes to SrudAgent's own notifications.
     ///
     /// These are not `session/update` items: currently the MCP connection state
@@ -318,6 +331,14 @@ impl Agent {
     ///
     /// Notifications never produce a reply, so an unknown method or params that
     /// cannot be parsed are ignored rather than reported.
+    /// Handles the client's answer to a request the agent sent.
+    ///
+    /// An answer to a request nothing is waiting on is ignored: the turn may
+    /// have been stopped, or the reply may be a duplicate.
+    pub fn handle_response(&self, response: srud_protocol::transport::tauri::RpcRespond) {
+        self.runtime.permissions.answer(response);
+    }
+
     pub async fn handle_notification(&self, notification: JsonRpcMessage<Notification<Value>>) {
         if !self.initialized.load(Ordering::Acquire) {
             return;
@@ -336,6 +357,9 @@ impl Agent {
         // continue to the client. Parsing is kept only to reject malformed
         // params.
         parse_params::<InitializeRequest>(params)?;
+        // A new connection has no knowledge of questions the previous one left
+        // open; they are dropped so their turns stop waiting for an answer.
+        self.runtime.permissions.clear_pending();
         self.initialized.store(true, Ordering::Release);
         Ok(InitializeResponse::new(ProtocolVersion::LATEST)
             .agent_capabilities(srud_protocol::acp::capabilities::agent_capabilities())

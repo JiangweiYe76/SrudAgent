@@ -17,6 +17,7 @@ use srud_protocol::error::{INTERNAL_ERROR, SESSION_BUSY};
 
 use super::mcp::McpService;
 use super::model::{context_size, model_label, resolve_client};
+use super::permission::{PermissionBroker, SessionGate};
 use super::{session_not_found, ModelProviders};
 use crate::events::{EventHub, TurnSink};
 use crate::sessions::SessionManager;
@@ -34,6 +35,7 @@ pub(crate) struct Runtime {
     pub(super) model: Option<Arc<dyn ModelClient>>,
     pub(super) providers: Option<ModelProviders>,
     pub(super) mcp: McpService,
+    pub(super) permissions: Arc<PermissionBroker>,
     pub(super) active_sinks: Arc<Mutex<HashMap<SessionId, TurnSink>>>,
     pub(super) watched_jobs: Arc<Mutex<HashSet<SessionId>>>,
     pub(super) shutting_down: Arc<AtomicBool>,
@@ -58,6 +60,7 @@ impl Runtime {
             tool_policy: ToolPolicy::default(),
             sessions,
             hub,
+            permissions: Arc::new(PermissionBroker::new()),
             active_sinks: Arc::new(Mutex::new(HashMap::new())),
             watched_jobs: Arc::new(Mutex::new(HashSet::new())),
             shutting_down: Arc::new(AtomicBool::new(false)),
@@ -250,6 +253,7 @@ impl BoundTurn {
             .run
             .runtime
             .plan(&self.run.session_id, &self.run.profile);
+        let gate = SessionGate::new(self.run.session_id.clone(), self.run.runtime.clone());
         let result = srud_core::turn::run_turn_with(
             &self.run.session,
             request.input,
@@ -259,7 +263,7 @@ impl BoundTurn {
                 model: plan.model_label.as_deref(),
                 wake: request.wake,
                 max_parallel_tool_calls: self.run.runtime.max_parallel_tool_calls(),
-                gate: None,
+                gate: Some(&gate),
             },
             self.run.client.as_ref(),
             plan.tools.as_ref(),

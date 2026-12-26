@@ -400,9 +400,7 @@ mod tests {
     use serde_json::{json, Value};
     use srud_core::client::{ModelClient, ModelError, ModelEvent, ModelRequest, ModelStream};
     use srud_core::types::ResponseItem;
-    use srud_protocol::acp::methods::{
-        SESSION_CLOSE, SESSION_LIST, SESSION_LOAD, SESSION_NEW, SESSION_PROMPT,
-    };
+    use srud_protocol::acp::methods::{SESSION_CLOSE, SESSION_LIST, SESSION_LOAD, SESSION_NEW};
     use tokio_util::sync::CancellationToken;
 
     /// A client that answers one round at a time, so a turn can call a tool and
@@ -911,17 +909,9 @@ mod tests {
         );
         let id = SessionId::new(reply["sessionId"].as_str().expect("an id").to_owned());
 
-        let ended = result_of(
-            agent
-                .handle(request(
-                    SESSION_PROMPT,
-                    json!({
-                        "sessionId": id.0.as_ref(),
-                        "prompt": [{ "type": "text", "text": "echo hi" }],
-                    }),
-                ))
-                .await,
-        );
+        let (reply, requests) = prompt_answering(&agent, &id, "echo hi", ["allow_once"]).await;
+        assert_eq!(requests.len(), 1, "the server's tool asks before it runs");
+        let ended = result_of(reply);
         assert_eq!(ended["stopReason"], json!("end_turn"));
 
         let session = agent
