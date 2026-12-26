@@ -96,4 +96,3 @@ The sandbox is not a separate privilege boundary for MCP servers or background j
 
 - Network isolation.
 - macOS sandboxing (`seatbelt` or similar).
-- Approval prompts before executing a command.

@@ -33,7 +33,7 @@ A turn is one user submission and everything the agent does in response. On the 
 | --- | --- |
 | `Completed` | The model produced a final answer with no pending tool calls. |
 | `Interrupted` | The turn was cancelled via `session/cancel`, or closed by log repair after a crash. |
-| `Blocked` | Work could not continue because a required approval was denied. No approval flow is currently implemented; the variant exists in the domain and protocol mapping. |
+| `Blocked` | Work could not continue because a required approval was denied. A declined call is reported to the model as a failed tool result instead, so the variant exists in the domain and protocol mapping without a producer. |
 | `Error` | The model request failed (transport error, refusal, etc.). |
 
 Wire representation of turn end is defined in [05-protocol-contract.md](05-protocol-contract.md).

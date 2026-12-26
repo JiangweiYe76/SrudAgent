@@ -131,11 +131,10 @@ Updates are applied in arrival order. Production batches state writes per animat
 
 ## 5. Reverse requests
 
-No agent-to-client JSON-RPC requests are implemented. In particular:
-
-- `session/request_permission` is never sent; tool calls run directly under the sandbox and tool policy.
-- There is no `rpc_respond` command.
-- All agent-to-client messages are notifications.
+- In `workspace-write`, the agent sends `session/request_permission` before a tool call whose risk is not read-only. Read-only tools never ask, and neither do the `read-only` and `full-access` modes: the sandbox is the boundary there.
+- A reverse request travels on `rpc_notify` like a notification, distinguished by its `id`; the frontend answers through the `rpc_respond` command with `{ outcome: { outcome: "selected", optionId } }` or `{ outcome: { outcome: "cancelled" } }`.
+- `PermissionDialog` shows the waiting request. Closing it selects the rejection option; stopping a turn answers that session's waiting request with `cancelled` before `session/cancel`.
+- "Always" choices are remembered per session: by tool name for fixed tools, by program plus plain subcommand for shell, and not offered for commands that chain, pipe, redirect, or expand.
 
 ## 6. Notification dispatch rules
 

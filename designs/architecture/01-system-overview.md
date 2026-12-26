@@ -144,10 +144,10 @@ Implemented in the current build:
 - Session persistence, crash repair on load, image attachments, session fork, history compaction.
 - MCP tools over stdio and Streamable HTTP; per-session MCP connections; MCP catalog management.
 - Filesystem skills with progressive loading through the `skill` tool.
+- Approval prompts: in `workspace-write`, a non-read-only tool call waits for `session/request_permission`, answered through `rpc_respond`.
 
 Not implemented:
 
-- `session/request_permission` (approval prompts). The agent never sends one; tool calls execute directly under the sandbox and tool policy.
 - stdio transport driver and CLI client.
 - SQLite index or search.
 - Multi-agent, plugin system, WebSocket transport.

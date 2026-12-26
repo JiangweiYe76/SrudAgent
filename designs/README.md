@@ -11,7 +11,7 @@ The implemented system consists of:
 - A model adapter in `crates/client`, an MCP client in `crates/mcp`, and a sandbox layer in `crates/sandbox` / `crates/sandbox-launcher`.
 - Shared protocol types in `crates/protocol`.
 
-Not implemented in this repository: a standalone CLI, a WebSocket transport, a stdio transport server, approval prompts (`session/request_permission`), multi-agent orchestration, a plugin system, and persistent SQLite indexing. Where a document mentions one of these, it states explicitly that the capability is absent.
+Not implemented in this repository: a standalone CLI, a WebSocket transport, a stdio transport server, multi-agent orchestration, a plugin system, and persistent SQLite indexing. Where a document mentions one of these, it states explicitly that the capability is absent.
 
 `designs_local/` holds Chinese working drafts and research notes. It is reference material, not the specification; where the two disagree, these documents and the code are authoritative.
 

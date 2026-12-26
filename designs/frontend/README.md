@@ -122,7 +122,8 @@ Modals are built on Radix Dialog primitives in `components/ui/`. Styling is Tail
 - constructs the `Agent` with builtin tools, the provider catalog, the MCP store, and a `ChatFactory` model factory;
 - intercepts `_srud/unstable/provider/*` requests and answers them from the store;
 - forwards other requests to `Agent::handle` and notifications to `Agent::handle_notification`;
-- pumps `Agent::subscribe()` and `Agent::subscribe_status()` to the webview as `rpc_notify`;
+- pumps `Agent::subscribe()`, `Agent::subscribe_status()` and `Agent::subscribe_requests()` to the webview as `rpc_notify`;
+- answers reverse requests through `rpc_respond`;
 - implements `read_image_file`, `read_clipboard`, `settings_load`, `settings_save`;
 - drains on exit (`ExitRequested`) with a 5-second budget (see [04-data-flow.md](../architecture/04-data-flow.md#11-shutdown)).
 
@@ -130,7 +131,6 @@ A mock mode (`VITE_SRUD_MOCK=1`) serves `mockSessions` without a backend for UI 
 
 ## 8. What the frontend does not do
 
-- No client-side approval flow (`session/request_permission` is never sent by the agent).
 - No local conversation storage: only drafts, images, and window settings live in webview storage; transcripts come from the agent on every open.
 - No direct filesystem or process access: workspace picking uses the Tauri dialog plugin; file reads for images go through `read_image_file`.
 - No protocol type generation: ACP and SrudAgent types are hand-written in `src/lib/acp.ts`, `types.ts`, and `mcpServers.ts`.

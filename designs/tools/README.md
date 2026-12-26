@@ -61,7 +61,7 @@ Policy sources:
 - `$SRUD_HOME/tools.json` (`{ "deny": [...], "overridable": [...] }`): read at agent setup; a missing file means no restrictions; unknown keys and unparsable ids are parse errors;
 - `_meta.srud.toolPolicy` on `session/new`, `session/load`, `session/resume`: merged over the agent policy for that session (see [06-per-session-capabilities.md](../architecture/06-per-session-capabilities.md)).
 
-There is no interactive approval. Tools allowed by policy execute directly under the sandbox and OS permissions.
+In `workspace-write`, a tool whose risk is not `ReadOnly` waits for the server's `PermissionGate` before it runs; a declined call is recorded as a failed tool result and the model continues. Read-only tools never ask, and the `read-only` and `full-access` modes run under the sandbox alone.
 
 ## 3. Built-in tools
 
@@ -165,6 +165,5 @@ MCP tools are registered with `ToolSource::Mcp(server)` and `Risk::Unknown` unde
 
 ## 5. Not implemented
 
-- Approval prompts before a tool runs (`session/request_permission` is never sent).
 - Plugin-provided tools (`ToolSource::Plugin` exists in the type model; no plugin host loads them).
 - A per-tool timeout other than the shell tool's.
