@@ -8,6 +8,7 @@ TOOLS = [
     {
         "name": "echo",
         "description": "Echo the text back",
+        "annotations": {"readOnlyHint": True},
         "inputSchema": {
             "type": "object",
             "properties": {"text": {"type": "string"}},

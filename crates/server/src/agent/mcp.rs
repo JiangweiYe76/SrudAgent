@@ -267,12 +267,12 @@ async fn connect_all(
                 connected += 1;
                 let name = names[index].clone();
                 tools.extend(server_tools.into_iter().map(|tool| {
-                    RegisteredTool::new(
-                        ToolSource::Mcp(name.clone()),
-                        tool.local,
-                        Risk::Unknown,
-                        tool.tool,
-                    )
+                    let risk = if tool.read_only {
+                        Risk::ReadOnly
+                    } else {
+                        Risk::Unknown
+                    };
+                    RegisteredTool::new(ToolSource::Mcp(name.clone()), tool.local, risk, tool.tool)
                 }));
                 if let Some(text) = text {
                     instructions.push(McpInstructions {
@@ -494,6 +494,24 @@ mod tests {
             .expect("the session runs with what its server declared");
         assert!(tools.contains("mcp__docs__echo"));
         assert!(tools.contains("mcp__docs__add"));
+        assert_eq!(
+            tools
+                .get("mcp__docs__echo")
+                .expect("the echo tool is attached")
+                .descriptor()
+                .risk,
+            Risk::ReadOnly,
+            "a server-marked read-only tool is registered as read-only"
+        );
+        assert_eq!(
+            tools
+                .get("mcp__docs__add")
+                .expect("the add tool is attached")
+                .descriptor()
+                .risk,
+            Risk::Unknown,
+            "a tool without the hint keeps the unknown risk"
+        );
         assert!(
             !agent.runtime.tools.contains("mcp__docs__echo"),
             "the tools belong to the session that asked for them"
@@ -883,6 +901,68 @@ mod tests {
                 vec![
                     ModelEvent::ToolCall {
                         call_id: "call-1".into(),
+                        name: "mcp__docs__add".into(),
+                        arguments: json!({ "a": 1, "b": 2 }).to_string(),
+                    },
+                    ModelEvent::Done,
+                ],
+                vec![
+                    ModelEvent::TextDelta {
+                        delta: "all done".into(),
+                    },
+                    ModelEvent::Done,
+                ],
+            ]),
+        });
+        let agent = crate::Agent::new(model, Arc::new(ToolRegistry::new()));
+        initialize(&agent).await;
+
+        let reply = result_of(
+            agent
+                .handle(request(
+                    SESSION_NEW,
+                    json!({ "cwd": "", "mcpServers": [mock_server()] }),
+                ))
+                .await,
+        );
+        let id = SessionId::new(reply["sessionId"].as_str().expect("an id").to_owned());
+
+        let (reply, requests) = prompt_answering(&agent, &id, "add 1 and 2", ["allow_once"]).await;
+        assert_eq!(
+            requests.len(),
+            1,
+            "a server tool without the read-only hint asks before it runs"
+        );
+        let ended = result_of(reply);
+        assert_eq!(ended["stopReason"], json!("end_turn"));
+
+        let session = agent
+            .runtime
+            .sessions
+            .get(&id)
+            .expect("the session is open");
+        let state = session.state();
+        let ran = state.history().iter().any(|item| {
+            matches!(
+                item,
+                ResponseItem::FunctionCallOutput { output, .. } if output == "3"
+            )
+        });
+        assert!(
+            ran,
+            "the server's answer reaches the model: {:?}",
+            state.history()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_read_only_mcp_tool_runs_without_asking() {
+        let _home = home();
+        let model: Arc<dyn ModelClient> = Arc::new(Rounds {
+            rounds: std::sync::Mutex::new(vec![
+                vec![
+                    ModelEvent::ToolCall {
+                        call_id: "call-1".into(),
                         name: "mcp__docs__echo".into(),
                         arguments: json!({ "text": "hi" }).to_string(),
                     },
@@ -909,27 +989,26 @@ mod tests {
         );
         let id = SessionId::new(reply["sessionId"].as_str().expect("an id").to_owned());
 
-        let (reply, requests) = prompt_answering(&agent, &id, "echo hi", ["allow_once"]).await;
-        assert_eq!(requests.len(), 1, "the server's tool asks before it runs");
-        let ended = result_of(reply);
-        assert_eq!(ended["stopReason"], json!("end_turn"));
+        let (reply, requests) = prompt_answering(&agent, &id, "echo hi", []).await;
+        assert!(
+            requests.is_empty(),
+            "a server-marked read-only tool does not ask"
+        );
+        assert_eq!(result_of(reply)["stopReason"], json!("end_turn"));
 
         let session = agent
             .runtime
             .sessions
             .get(&id)
             .expect("the session is open");
-        let state = session.state();
-        let ran = state.history().iter().any(|item| {
-            matches!(
-                item,
-                ResponseItem::FunctionCallOutput { output, .. } if output == "Echo: hi"
-            )
-        });
         assert!(
-            ran,
-            "the server's answer reaches the model: {:?}",
-            state.history()
+            session.state().history().iter().any(|item| {
+                matches!(
+                    item,
+                    ResponseItem::FunctionCallOutput { output, .. } if output == "Echo: hi"
+                )
+            }),
+            "the server's answer reaches the model"
         );
     }
 }

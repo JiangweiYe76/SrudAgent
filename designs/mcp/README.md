@@ -33,7 +33,7 @@ Model Context Protocol integration: a client library in `crates/mcp`, a per-sess
    - Connections run in a spawned task: at most `MAX_CONCURRENT_CONNECTS = 4` at once, `START_TIMEOUT = 30s` per server.
 2. **Status**: after each server settles, `_srud/unstable/session/mcp_status` is broadcast with the aggregate and per-server states. The aggregate is `connecting` while any server is still pending, `failed` when all failed, otherwise `ready`. Per-server errors carry the failure text.
 3. **Attach**: when all connections settle:
-   - tools from connected servers are wrapped as `RegisteredTool` with `ToolSource::Mcp(name)` and `Risk::Unknown`;
+   - tools from connected servers are wrapped as `RegisteredTool` with `ToolSource::Mcp(name)`; one whose declaration carries `annotations.readOnlyHint: true` gets `Risk::ReadOnly`, every other gets `Risk::Unknown`;
    - the session's tool policy (client-supplied, else the agent's `tools.json` policy) is applied by `crate::tools::rebuild`;
    - if two servers declare the same tool name, every server is marked failed and the session keeps no MCP tools;
    - if no server connected, the session is marked failed with the joined error list;
