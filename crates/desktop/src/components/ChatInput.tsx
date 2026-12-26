@@ -554,9 +554,9 @@ export const ChatInput = memo(function ChatInput({
           <ArrowDown className="h-4 w-4" />
         </Button>
       )}
-      {/* A pending approval rides above the input in the same column. Its
+      {/* A pending approval sits above the input in the same column. Its
           height joins this stack, so the transcript's bottom inset grows with
-          it and the last message stays visible behind the card. */}
+          it and keeps the last message clear of the card. */}
       <PermissionDialog />
       {/* Waiting messages are inserted into the composer rather than floating
           above it: the rows and the box are the same width and sit flush, so

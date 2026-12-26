@@ -301,7 +301,8 @@ pub(super) async fn run_step(
             GateOutcome::Allowed => None,
             GateOutcome::Declined => Some(declined_outcome()),
             GateOutcome::Cancelled => {
-                // Closed the same way a stop between calls closes the step.
+                // Closed like a stop between calls: the call and the ones
+                // behind it are already in the history and none of them ran.
                 record_unanswered(
                     journal,
                     std::iter::once(call).chain(unrun.map(|(call, _)| call)),
@@ -552,8 +553,7 @@ enum GateOutcome {
     Cancelled,
 }
 
-/// Asks the gate about a call that changes state, runs a program, or reaches
-/// the network.
+/// Asks the gate about a call whose risk is not `ReadOnly`.
 ///
 /// A tool the registry does not hold is left to dispatch, which refuses it with
 /// its own message. Read-only tools never ask: reading is what the sandbox

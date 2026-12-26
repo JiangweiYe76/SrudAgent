@@ -15,11 +15,11 @@ const LABELS: Partial<Record<string, Key>> = {
 /**
  * The card shown while the agent waits for an approval.
  *
- * It sits in the composer's stack rather than over the window: the transcript
- * stays readable, the sidebar and settings stay usable, and the composer's own
- * height report carries the card's height so the message list keeps clear of
- * it. Only the session on screen is asked about: a request from a background
- * session waits in the store until that session is opened again.
+ * It sits in the composer's stack: the transcript stays readable, the sidebar
+ * and settings stay usable, and the composer's own height report carries the
+ * card's height so the message list keeps clear of it. Only the session on
+ * screen is asked about: a request from a background session waits in the
+ * store until that session is opened again.
  */
 export const PermissionDialog = memo(function PermissionDialog() {
   const activeBackendId = useSessionStore((state) => {

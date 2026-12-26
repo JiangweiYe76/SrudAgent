@@ -1,11 +1,11 @@
 //! Asking the client before a gated tool call runs.
 //!
-//! The core turn loop calls a [`PermissionGate`] before a tool that changes
-//! state, runs a program, or reaches the network. This implementation turns
-//! that question into an ACP `session/request_permission` request with a
-//! JSON-RPC id, keeps the waiting turn in [`PermissionBroker`] until the client
-//! answers through `rpc_respond`, and remembers "always" choices for the rest
-//! of the session.
+//! The core turn loop calls a [`PermissionGate`] before a tool whose risk is
+//! not read-only: a write, a command, a network call, or a tool that declares
+//! no risk. This implementation turns that question into an ACP
+//! `session/request_permission` request with a JSON-RPC id, keeps the waiting
+//! turn in [`PermissionBroker`] until the client answers through `rpc_respond`,
+//! and remembers "always" choices for the rest of the session.
 //!
 //! Only the `workspace-write` level asks. Under `read-only` the sandbox is
 //! already the boundary and a single approval cannot lift it; under
@@ -299,7 +299,9 @@ fn rule_key(tool: &str, arguments: &Value) -> Option<String> {
         if word.starts_with('-') {
             break;
         }
-        // Leading environment assignments and `sudo` do not change what runs.
+        // Leading environment assignments and `sudo` are skipped: the key names
+        // the program that runs, so `sudo cargo test` and `cargo test` share a
+        // rule.
         if word.contains('=') || word == "sudo" {
             continue;
         }

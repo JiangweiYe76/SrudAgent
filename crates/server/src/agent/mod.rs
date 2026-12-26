@@ -230,9 +230,8 @@ impl Agent {
 
     /// Subscribes to the requests the agent sends to the client.
     ///
-    /// These are reverse JSON-RPC requests — currently
-    /// `session/request_permission` — each with an id the client answers
-    /// through [`Agent::handle_response`].
+    /// These are reverse JSON-RPC requests — `session/request_permission` —
+    /// each with an id the client answers through [`Agent::handle_response`].
     #[must_use]
     pub fn subscribe_requests(
         &self,
