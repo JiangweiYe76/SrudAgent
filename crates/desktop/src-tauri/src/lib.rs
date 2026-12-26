@@ -126,8 +126,13 @@ fn build_agent(store: Arc<ProviderStore>) -> Arc<Agent> {
     // default the store points at, when it points at anything. Having none is
     // not fatal — the store can be filled later through the panel.
     let model: Option<Arc<dyn ModelClient>> = starting_client(&store, factory.as_ref());
+    let max_parallel_tool_calls = settings::load()
+        .map_or(srud_core::DEFAULT_MAX_PARALLEL_TOOL_CALLS, |settings| {
+            settings.max_parallel_tool_calls
+        });
     let agent = Agent::with_providers(model, tools, ModelProviders::new(store, factory))
-        .with_mcp_store(mcp_store());
+        .with_mcp_store(mcp_store())
+        .with_max_parallel_tool_calls(max_parallel_tool_calls);
     let agent = match load_tool_policy() {
         Ok(policy) => agent.with_tool_policy(policy),
         Err(err) => {
@@ -454,8 +459,12 @@ fn settings_load() -> Option<settings::Settings> {
 
 /// Records what the window should come back as.
 #[tauri::command]
-fn settings_save(document: settings::Settings) -> Result<(), String> {
-    settings::save(&document).map_err(|error| error.to_string())
+fn settings_save(document: settings::Settings, agent: State<'_, AgentState>) -> Result<(), String> {
+    settings::save(&document).map_err(|error| error.to_string())?;
+    agent
+        .0
+        .set_max_parallel_tool_calls(document.max_parallel_tool_calls);
+    Ok(())
 }
 
 /// Reads an image named by path, from the clipboard or from a message.

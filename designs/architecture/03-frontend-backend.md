@@ -13,7 +13,7 @@ The Tauri shell exposes six commands. Two of them form the ACP transport; the re
 | `rpc_request` | webview → shell | Sends a JSON-RPC request `{ jsonrpc: "2.0", id, method, params }` and returns the JSON-RPC reply `{ jsonrpc, id, result?, error? }`. |
 | `rpc_client_notify` | webview → shell | Sends a JSON-RPC notification `{ jsonrpc: "2.0", method, params }`. No reply. Used for `session/cancel`. |
 | `rpc_notify` (event) | shell → webview | Emits every agent notification: `session/update`, SrudAgent status notifications, and compaction notifications. |
-| `settings_load` / `settings_save` | webview ↔ shell | Reads and writes desktop window settings (`settings.json`). Not part of ACP. |
+| `settings_load` / `settings_save` | webview ↔ shell | Reads and writes desktop settings (`settings.json`); saving also updates the agent's parallel tool call limit. Not part of ACP. |
 | `read_image_file` | webview → shell | Reads an image file by path, with MIME detection and a byte limit, for clipboard and message image references. |
 | `read_clipboard` | webview → shell | Reads the system clipboard (Linux via GTK; other platforms return `unreadable`). |
 

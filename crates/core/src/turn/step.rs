@@ -6,7 +6,7 @@ use crate::client::{ModelClient, ModelError, ModelEvent, ModelRequest, TokenUsag
 use crate::session_event::{MessageId, StepTiming};
 use crate::session_log::RecordError;
 use crate::session_store::unanswered_text;
-use crate::tools::{failure_text, ToolContext, ToolError, ToolOutcome, ToolRegistry};
+use crate::tools::{failure_text, Risk, ToolContext, ToolError, ToolOutcome, ToolRegistry};
 use crate::types::{Event, ResponseItem, Role, TurnEndReason};
 
 use super::{Journal, TurnFailure};
@@ -76,6 +76,14 @@ fn millis(duration: std::time::Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
+/// What a step's tool calls run under.
+pub(super) struct StepPolicy<'a> {
+    /// The boundary every tool call in the step runs under.
+    pub(super) sandbox: &'a srud_sandbox::SandboxPolicy,
+    /// How many read-only tool calls may run at the same time.
+    pub(super) max_parallel_tool_calls: usize,
+}
+
 /// Runs one request/response round-trip, executing any tools it asked for.
 pub(super) async fn run_step(
     journal: &Journal<'_>,
@@ -83,9 +91,11 @@ pub(super) async fn run_step(
     tools: &ToolRegistry,
     cancel: &tokio_util::sync::CancellationToken,
     request: ModelRequest,
-    sandbox: &srud_sandbox::SandboxPolicy,
+    policy: StepPolicy<'_>,
     timing: &mut TokenTiming,
 ) -> Result<StepOutcome, TurnFailure> {
+    let sandbox = policy.sandbox;
+    let max_parallel_tool_calls = policy.max_parallel_tool_calls;
     // The wait for the provider's first byte is raced too: a connection that
     // never answers would otherwise hold the stop until the request times out,
     // and no timeout is set.
@@ -264,7 +274,8 @@ pub(super) async fn run_step(
     close_announced(journal, &announced);
     flush_usage(journal, usage, timing.finish()).await;
 
-    let mut unrun = recorded.into_iter();
+    let limit = max_parallel_tool_calls.max(1);
+    let mut unrun = recorded.into_iter().peekable();
     while let Some((call, arguments)) = unrun.next() {
         if cancel.is_cancelled() {
             // Neither this call nor the ones behind it will run, and all of them
@@ -279,23 +290,89 @@ pub(super) async fn run_step(
             .await;
             return Err(TurnFailure::silent(TurnEndReason::Interrupted));
         }
-        if let Err(err) =
-            run_recorded_tool_call(journal, tools, &call, arguments, cancel.clone(), sandbox).await
-        {
-            // A log that would not take this result will not take the ones behind
-            // it either, but recording them is still the only chance the history
-            // has of staying sendable, so it is attempted rather than assumed.
-            // This call is among them: its own output is the one that was refused.
-            record_unanswered(
-                journal,
-                std::iter::once(call).chain(unrun.map(|(call, _)| call)),
+
+        // Only consecutive read-only calls share a batch: they observe the
+        // session without changing it, so running them together cannot make one
+        // call's output depend on another's timing. Everything else runs alone.
+        let mut batch = vec![(call, arguments)];
+        if is_concurrency_safe(tools, &batch[0].0.name) {
+            while batch.len() < limit {
+                let Some((next, _)) = unrun.peek() else {
+                    break;
+                };
+                if !is_concurrency_safe(tools, &next.name) {
+                    break;
+                }
+                batch.push(unrun.next().expect("peeked call"));
+            }
+        }
+
+        let outcomes = if batch.len() == 1 {
+            let (call, arguments) = batch.pop().expect("one call");
+            let outcome = execute_tool_call(
+                journal.session().cwd().to_path_buf(),
+                journal.session().jobs().clone(),
+                tools,
+                &call,
+                arguments,
+                cancel.clone(),
+                sandbox,
             )
             .await;
-            return Err(TurnFailure::reported(&err));
+            vec![(call, outcome)]
+        } else {
+            futures::future::join_all(batch.into_iter().map(|(call, arguments)| {
+                let cwd = journal.session().cwd().to_path_buf();
+                let jobs = journal.session().jobs().clone();
+                let cancel = cancel.clone();
+                async move {
+                    let outcome =
+                        execute_tool_call(cwd, jobs, tools, &call, arguments, cancel, sandbox)
+                            .await;
+                    (call, outcome)
+                }
+            }))
+            .await
+        };
+
+        let mut outcomes = outcomes.into_iter();
+        while let Some((call, outcome)) = outcomes.next() {
+            // Kept for the retry below: `record_result` takes the call's id and
+            // name, and a refused record must still reach `record_unanswered`.
+            let retry = PendingToolCall {
+                call_id: call.call_id.clone(),
+                name: call.name.clone(),
+                arguments: String::new(),
+            };
+            if let Err(err) = journal
+                .record_result(call.call_id, call.name, outcome)
+                .await
+            {
+                // A log that would not take this result will not take the ones
+                // behind it either, but recording them is still the only chance
+                // the history has of staying sendable, so it is attempted rather
+                // than assumed. This call is among them: its own output is the one
+                // that was refused.
+                record_unanswered(
+                    journal,
+                    std::iter::once(retry)
+                        .chain(outcomes.map(|(call, _)| call))
+                        .chain(unrun.map(|(call, _)| call)),
+                )
+                .await;
+                return Err(TurnFailure::reported(&err));
+            }
         }
     }
 
     Ok(StepOutcome::NeedsFollowUp)
+}
+
+/// Whether a tool observes the session without changing it.
+fn is_concurrency_safe(tools: &ToolRegistry, name: &str) -> bool {
+    tools
+        .get(name)
+        .is_some_and(|registered| registered.descriptor().risk == Risk::ReadOnly)
 }
 
 /// Closes calls a step announced but will not record.
@@ -441,27 +518,22 @@ async fn record_tool_call(
 }
 
 /// Executes one tool call whose request is already recorded.
-///
-/// # Errors
-///
-/// Fails if the result could not be recorded. The tool itself does not fail
-/// this way: a tool that ran and failed returns an outcome, and that outcome
-/// is recorded like any other.
-async fn run_recorded_tool_call(
-    journal: &Journal<'_>,
+async fn execute_tool_call(
+    cwd: std::path::PathBuf,
+    jobs: crate::jobs::JobBoard,
     tools: &ToolRegistry,
     call: &PendingToolCall,
     arguments: serde_json::Value,
     cancel: tokio_util::sync::CancellationToken,
     sandbox: &srud_sandbox::SandboxPolicy,
-) -> Result<(), RecordError> {
+) -> ToolOutcome {
     let ctx = ToolContext {
-        cwd: journal.session().cwd().to_path_buf(),
-        cancel: cancel.clone(),
+        cwd,
+        cancel,
         sandbox: sandbox.clone(),
-        jobs: journal.session().jobs().clone(),
+        jobs,
     };
-    let outcome = match tools.dispatch(&call.name, &ctx, arguments).await {
+    match tools.dispatch(&call.name, &ctx, arguments).await {
         Ok(outcome) => outcome,
         Err(ToolError::NotFound(name)) => ToolOutcome::failure(failure_text(
             format!("There is no tool named `{name}`."),
@@ -471,9 +543,5 @@ async fn run_recorded_tool_call(
             format!("The arguments were rejected before anything ran: {err}"),
             Some("Nothing was run. Fix the arguments and call the tool again."),
         )),
-    };
-
-    journal
-        .record_result(call.call_id.clone(), call.name.clone(), outcome)
-        .await
+    }
 }

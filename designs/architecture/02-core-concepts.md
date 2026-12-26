@@ -47,7 +47,7 @@ A step:
 1. builds a model request from the current history, the settled instruction, and the current tool definitions (`prompt::build_prompt`);
 2. streams the model response: text deltas, reasoning deltas, tool-call names and argument deltas;
 3. records the assistant message or reasoning, and each `FunctionCall`, in history and in the log;
-4. executes the tool calls in the batch, recording each `FunctionCallOutput`;
+4. executes the tool calls in the batch, recording each `FunctionCallOutput`; consecutive `Risk::ReadOnly` calls run concurrently up to the configured parallel limit, while writes, executions, network calls, and unknown-risk tools run one at a time;
 5. reports token usage and timing when the provider supplied them.
 
 A step ends when its tool batch completes. The turn loop then starts another step if the last step issued tool calls or if steered input arrived, or ends the turn if the model produced a final answer with no tool calls. Interruption and errors end the turn without another step.

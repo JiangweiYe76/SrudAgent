@@ -162,6 +162,12 @@ const en = {
 
   'settings.open': 'Settings',
   'settings.title': 'Settings',
+  'settings.advanced': 'Advanced',
+  'settings.parallelToolCalls': 'Parallel tool calls',
+  'settings.parallelToolCalls.hint':
+    'How many read-only tool calls run at once. Other tools always run one at a time.',
+  'settings.parallelToolCalls.decrease': 'Decrease parallel tool calls',
+  'settings.parallelToolCalls.increase': 'Increase parallel tool calls',
   'settings.appearance': 'Appearance',
   'settings.models': 'Models',
   'settings.about': 'About',

@@ -35,7 +35,7 @@ Steps:
    - records and emits the user message (and images);
    - inserts a context block when the instruction no longer describes the session;
    - runs steps until the model produces a final answer with no tool calls, the turn is interrupted, an error occurs, or steered input requires another step.
-8. Each step streams text and reasoning deltas, tool-call names and arguments, then executes tools. Tool results are recorded as `FunctionCallOutput` and fed back to the model; they are not re-sent to the UI except as tool-call updates.
+8. Each step streams text and reasoning deltas, tool-call names and arguments, then executes tools (consecutive read-only calls in parallel up to the configured limit, others serially). Tool results are recorded as `FunctionCallOutput` in call order and fed back to the model; they are not re-sent to the UI except as tool-call updates.
 9. Every history item is written to the log before the event announcing it is emitted.
 10. When the turn ends, `handle_prompt` maps the end reason to `PromptResponse` (`prompt_outcome`):
     - `Completed` → `stopReason: "end_turn"`;

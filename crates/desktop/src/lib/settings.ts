@@ -17,15 +17,20 @@ export interface SettingsDocument {
   };
   /** Key bindings by action id; entries that no longer parse are ignored. */
   shortcuts: Record<string, string>;
+  /** How many read-only tool calls one step may run at the same time. */
+  maxParallelToolCalls: number;
 }
 
 const DEFAULT_THEME: ThemeMode = 'system';
 const DEFAULT_ZOOM = 1;
+export const DEFAULT_MAX_PARALLEL_TOOL_CALLS = 10;
+export const MAX_PARALLEL_TOOL_CALLS = 64;
 
 /** What the file may hold: any field can be missing or of the wrong type. */
 interface StoredSettings {
   appearance?: { theme?: unknown; zoom?: unknown };
   shortcuts?: unknown;
+  maxParallelToolCalls?: unknown;
 }
 
 /** Where the document is kept. */
@@ -44,6 +49,7 @@ function defaults(): SettingsDocument {
   return {
     appearance: { theme: DEFAULT_THEME, zoom: DEFAULT_ZOOM },
     shortcuts: {},
+    maxParallelToolCalls: DEFAULT_MAX_PARALLEL_TOOL_CALLS,
   };
 }
 
@@ -94,6 +100,20 @@ export function saveShortcuts(
   shortcuts: Record<string, string>,
 ): Promise<void> {
   current = { ...current, shortcuts };
+  return persist();
+}
+
+/** The stored limit on read-only tool calls running at once. */
+export function maxParallelToolCalls(): number {
+  return current.maxParallelToolCalls;
+}
+
+/** Records the parallel tool call limit. */
+export function saveMaxParallelToolCalls(value: number): Promise<void> {
+  current = {
+    ...current,
+    maxParallelToolCalls: normalizeParallelToolCalls(value),
+  };
   return persist();
 }
 
@@ -159,7 +179,18 @@ function normalize(raw: StoredSettings): SettingsDocument {
         typeof zoom === 'number' && Number.isFinite(zoom) ? zoom : DEFAULT_ZOOM,
     },
     shortcuts,
+    maxParallelToolCalls: normalizeParallelToolCalls(raw.maxParallelToolCalls),
   };
+}
+
+/** Keeps the parallel limit a whole number in the range the setting offers. */
+function normalizeParallelToolCalls(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return DEFAULT_MAX_PARALLEL_TOOL_CALLS;
+  }
+  const whole = Math.trunc(value);
+  if (whole < 1) return 1;
+  return Math.min(whole, MAX_PARALLEL_TOOL_CALLS);
 }
 
 /** What webview storage still holds, or null when it holds nothing. */

@@ -2,7 +2,7 @@
 //! session, and the gate that keeps a session to one turn at a time.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use srud_core::agent::AgentProfile;
@@ -38,6 +38,7 @@ pub(crate) struct Runtime {
     pub(super) watched_jobs: Arc<Mutex<HashSet<SessionId>>>,
     pub(super) shutting_down: Arc<AtomicBool>,
     pub(super) prompt_gate: Arc<tokio::sync::RwLock<()>>,
+    pub(super) max_parallel_tool_calls: Arc<AtomicUsize>,
 }
 
 impl Runtime {
@@ -61,7 +62,21 @@ impl Runtime {
             watched_jobs: Arc::new(Mutex::new(HashSet::new())),
             shutting_down: Arc::new(AtomicBool::new(false)),
             prompt_gate: Arc::new(tokio::sync::RwLock::new(())),
+            max_parallel_tool_calls: Arc::new(AtomicUsize::new(
+                srud_core::DEFAULT_MAX_PARALLEL_TOOL_CALLS,
+            )),
         }
+    }
+
+    /// How many read-only tool calls a step may run at the same time.
+    pub(super) fn max_parallel_tool_calls(&self) -> usize {
+        self.max_parallel_tool_calls.load(Ordering::Relaxed)
+    }
+
+    /// Replaces the parallel tool call limit for later steps.
+    pub(super) fn set_max_parallel_tool_calls(&self, value: usize) {
+        self.max_parallel_tool_calls
+            .store(value.max(1), Ordering::Relaxed);
     }
     /// Resolves what one turn is configured with.
     ///
@@ -243,6 +258,7 @@ impl BoundTurn {
                 sections: plan.sections(),
                 model: plan.model_label.as_deref(),
                 wake: request.wake,
+                max_parallel_tool_calls: self.run.runtime.max_parallel_tool_calls(),
             },
             self.run.client.as_ref(),
             plan.tools.as_ref(),

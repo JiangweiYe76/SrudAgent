@@ -124,4 +124,68 @@ describe('SettingsModal zoom', () => {
     expect(isChosen('200%')).toBe('true');
     expect(isChosen('100%')).toBe('false');
   });
+
+  it('saves the parallel tool call limit from the advanced section', async () => {
+    render();
+    const advanced = [...document.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Advanced'),
+    )!;
+    await act(async () => advanced.click());
+
+    const input = document.querySelector<HTMLInputElement>(
+      'input[type="number"]',
+    )!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!;
+      setter.call(input, '4');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    });
+
+    await vi.waitFor(() => {
+      const save = mocks.invoke.mock.calls.find(
+        ([command]) => command === 'settings_save',
+      );
+      expect(save?.[1]).toMatchObject({
+        document: { maxParallelToolCalls: 4 },
+      });
+    });
+  });
+
+  it('clamps the parallel tool call limit on blur', async () => {
+    render();
+    const advanced = [...document.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Advanced'),
+    )!;
+    await act(async () => advanced.click());
+
+    const input = document.querySelector<HTMLInputElement>(
+      'input[type="number"]',
+    )!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!;
+      setter.call(input, '100');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(input.value).toBe('100');
+
+    await act(async () => {
+      input.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    });
+    expect(input.value).toBe('64');
+    await vi.waitFor(() => {
+      const save = mocks.invoke.mock.calls.find(
+        ([command]) => command === 'settings_save',
+      );
+      expect(save?.[1]).toMatchObject({
+        document: { maxParallelToolCalls: 64 },
+      });
+    });
+  });
 });
