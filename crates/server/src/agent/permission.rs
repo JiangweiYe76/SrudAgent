@@ -269,14 +269,24 @@ fn scope_of(key: &str) -> &str {
     key.split_once(':').map_or(key, |(_, scope)| scope)
 }
 
+/// Programs whose first argument names the command that actually runs.
+///
+/// A rule named after one of these would cover whatever it is given later, so
+/// such a command has no "always" scope and can only be answered once.
+const WRAPPERS: &[&str] = &[
+    "command", "doas", "env", "exec", "ionice", "nice", "nohup", "setsid", "stdbuf", "sudo",
+    "time", "timeout", "watch", "xargs",
+];
+
 /// The unit a remembered "always" choice covers.
 ///
 /// A shell command is narrowed to its program and, when the next word is a
 /// plain subcommand, that word as well: "cargo test" covers later flags on the
 /// same command without covering another cargo subcommand. A command that
 /// chains, pipes, redirects, or expands anything has no safe scope and returns
-/// `None`, so it can only be allowed once. Every other tool is remembered by
-/// its name.
+/// `None`, so it can only be allowed once. So does a command whose program is a
+/// wrapper such as `env` or `sudo`, since the wrapper decides what runs. Every
+/// other tool is remembered by its name.
 fn rule_key(tool: &str, arguments: &Value) -> Option<String> {
     if tool != "shell" {
         return Some(format!("tool:{tool}"));
@@ -299,10 +309,9 @@ fn rule_key(tool: &str, arguments: &Value) -> Option<String> {
         if word.starts_with('-') {
             break;
         }
-        // Leading environment assignments and `sudo` are skipped: the key names
-        // the program that runs, so `sudo cargo test` and `cargo test` share a
-        // rule.
-        if word.contains('=') || word == "sudo" {
+        // Leading environment assignments are skipped: the key names the
+        // program that runs.
+        if word.contains('=') {
             continue;
         }
         program = Some(word);
@@ -313,6 +322,9 @@ fn rule_key(tool: &str, arguments: &Value) -> Option<String> {
         .file_name()
         .and_then(|part| part.to_str())
         .unwrap_or(program);
+    if WRAPPERS.contains(&name) {
+        return None;
+    }
     let subcommand = words.next().filter(|word| {
         !word.starts_with('-')
             && word
@@ -622,6 +634,18 @@ mod tests {
         assert_eq!(key("echo $HOME"), None);
         assert_eq!(key("echo hi > out.txt"), None);
         assert_eq!(key(""), None);
+    }
+
+    #[test]
+    fn a_wrapper_program_has_no_always_rule() {
+        let key = |command: &str| rule_key("shell", &json!({ "command": command }));
+        assert_eq!(key("sudo cargo test"), None);
+        assert_eq!(key("FOO=1 sudo cargo test"), None);
+        assert_eq!(key("env FOO=1 cargo test"), None);
+        assert_eq!(key("/usr/bin/env cargo test"), None);
+        assert_eq!(key("timeout 10 curl https://example.com"), None);
+        assert_eq!(key("xargs rm"), None);
+        assert_eq!(key("cargo test"), Some("shell:cargo test".into()));
     }
 
     #[test]

@@ -140,12 +140,12 @@ describe('PermissionDialog', () => {
       root.render(<PermissionDialog />);
     });
     expect(button('Allow once')).toBeTruthy();
-    expect(button('Always allow')).toBeTruthy();
+    expect(button('Always allow cargo test in this session')).toBeTruthy();
     expect(button('Reject')).toBeTruthy();
-    expect(button('Always reject')).toBeTruthy();
+    expect(button('Always reject cargo test in this session')).toBeTruthy();
 
     await act(async () => {
-      button('Always allow').click();
+      button('Always allow cargo test in this session').click();
     });
 
     expect(rpcRespond).toHaveBeenCalledWith(5, {

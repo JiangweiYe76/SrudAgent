@@ -1,16 +1,9 @@
 import { memo } from 'react';
 import { TriangleAlert } from 'lucide-react';
-import { t, type Key } from '@/lib/i18n';
+import { t } from '@/lib/i18n';
 import { usePermissionStore } from '@/lib/permissionStore';
 import { useSessionStore } from '@/lib/sessionStore';
 import { Button } from '@/components/ui/button';
-
-const LABELS: Partial<Record<string, Key>> = {
-  allow_once: 'permission.allowOnce',
-  allow_always: 'permission.allowAlways',
-  reject_once: 'permission.rejectOnce',
-  reject_always: 'permission.rejectAlways',
-};
 
 /**
  * The card shown while the agent waits for an approval.
@@ -61,19 +54,16 @@ export const PermissionDialog = memo(function PermissionDialog() {
         </pre>
       )}
       <div className="mt-2.5 flex flex-wrap justify-end gap-1.5">
-        {prompt.options.map((option) => {
-          const label = LABELS[option.kind];
-          return (
-            <Button
-              key={option.optionId}
-              variant={option.kind.startsWith('allow') ? 'default' : 'ghost'}
-              className="h-7 px-2.5 text-xs"
-              onClick={() => answer(prompt.id, option.optionId)}
-            >
-              {label ? t(label) : option.name}
-            </Button>
-          );
-        })}
+        {prompt.options.map((option) => (
+          <Button
+            key={option.optionId}
+            variant={option.kind.startsWith('allow') ? 'default' : 'ghost'}
+            className="h-7 px-2.5 text-xs"
+            onClick={() => answer(prompt.id, option.optionId)}
+          >
+            {option.name}
+          </Button>
+        ))}
       </div>
     </section>
   );
