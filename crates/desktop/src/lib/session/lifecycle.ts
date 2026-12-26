@@ -12,6 +12,7 @@ import { useProviderStore } from '../providers';
 import type { ErrorReport, TurnEndReason, TurnError } from '../types';
 
 import { useSessionStore } from '../sessionStore';
+import { usePermissionStore } from '../permissionStore';
 import { applyCompactionTo } from './compaction';
 import { forgetPendingMcpStatus } from './events';
 import { mapStopReason } from './parse';
@@ -281,6 +282,9 @@ export function closeTurn(
   const backendId =
     useSessionStore.getState().sessions.find((s) => s.id === sessionId)
       ?.backendId ?? null;
+  // A turn that has ended cannot still be waiting for an approval, so any card
+  // left for it is stale.
+  if (backendId !== null) usePermissionStore.getState().clearSession(backendId);
   if (backendId !== null && takeRepairPending(backendId)) {
     requestRepair(backendId);
   }

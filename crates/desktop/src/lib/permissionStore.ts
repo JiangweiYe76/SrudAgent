@@ -28,10 +28,12 @@ interface PermissionState {
   prompts: PermissionPrompt[];
   /** Adds a request from the agent to the queue. */
   ask: (prompt: PermissionPrompt) => void;
-  /** Answers the oldest waiting request; `null` cancels it. */
-  answer: (optionId: string | null) => void;
+  /** Answers one waiting request; `null` cancels it. */
+  answer: (id: RequestId, optionId: string | null) => void;
   /** Cancels every request a session has waiting. */
   cancelSession: (sessionId: string) => void;
+  /** Drops a session's requests without answering them. */
+  clearSession: (sessionId: string) => void;
   /** Cancels every waiting request. */
   cancelAll: () => void;
 }
@@ -93,11 +95,11 @@ export const usePermissionStore = create<PermissionState>((set, get) => ({
 
   ask: (prompt) => set((state) => ({ prompts: [...state.prompts, prompt] })),
 
-  answer: (optionId) => {
-    const [next, ...rest] = get().prompts;
-    if (!next) return;
-    set({ prompts: rest });
-    send(next.id, optionId);
+  answer: (id, optionId) => {
+    const { prompts } = get();
+    if (!prompts.some((prompt) => prompt.id === id)) return;
+    set({ prompts: prompts.filter((prompt) => prompt.id !== id) });
+    send(id, optionId);
   },
 
   cancelSession: (sessionId) => {
@@ -108,6 +110,12 @@ export const usePermissionStore = create<PermissionState>((set, get) => ({
       prompts: prompts.filter((prompt) => prompt.sessionId !== sessionId),
     });
     for (const prompt of dropped) send(prompt.id, null);
+  },
+
+  clearSession: (sessionId) => {
+    const { prompts } = get();
+    const rest = prompts.filter((prompt) => prompt.sessionId !== sessionId);
+    if (rest.length !== prompts.length) set({ prompts: rest });
   },
 
   cancelAll: () => {

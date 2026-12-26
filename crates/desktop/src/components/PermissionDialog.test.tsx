@@ -12,10 +12,15 @@ import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react';
 
 const rpcRespond = vi.hoisted(() => vi.fn(async () => {}));
-vi.mock('@/lib/acp', () => ({ rpcRespond }));
+vi.mock('@/lib/acp', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/acp')>()),
+  rpcRespond,
+}));
 
 import { PermissionDialog } from './PermissionDialog';
 import { usePermissionStore } from '@/lib/permissionStore';
+import { useSessionStore } from '@/lib/sessionStore';
+import { freshSession } from '@/lib/session/factory';
 
 let container: HTMLDivElement;
 let root: Root;
@@ -26,9 +31,16 @@ beforeAll(() => {
   ).IS_REACT_ACT_ENVIRONMENT = true;
 });
 
+/** Makes `backendId` the session on screen. */
+function showSession(backendId: string): void {
+  const session = { ...freshSession(), backendId };
+  useSessionStore.setState({ activeId: session.id, sessions: [session] });
+}
+
 beforeEach(() => {
   rpcRespond.mockClear();
   usePermissionStore.setState({ prompts: [] });
+  showSession('s1');
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -100,6 +112,26 @@ describe('PermissionDialog', () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(document.body.textContent).toContain('Run cargo test');
     expect(document.body.textContent).toContain('"command": "cargo test"');
+  });
+
+  it('shows only the request of the session on screen', () => {
+    ask();
+    act(() => {
+      root.render(<PermissionDialog />);
+    });
+    expect(card()).not.toBeNull();
+
+    // Switching away hides the card; the request stays queued for its session.
+    act(() => {
+      showSession('s2');
+    });
+    expect(card()).toBeNull();
+    expect(usePermissionStore.getState().prompts.map((p) => p.id)).toEqual([5]);
+
+    act(() => {
+      showSession('s1');
+    });
+    expect(card()).not.toBeNull();
   });
 
   it('sends the chosen option and leaves the card out of the layout', async () => {

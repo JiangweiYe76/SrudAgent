@@ -2,6 +2,7 @@ import { memo } from 'react';
 import { TriangleAlert } from 'lucide-react';
 import { t, type Key } from '@/lib/i18n';
 import { usePermissionStore } from '@/lib/permissionStore';
+import { useSessionStore } from '@/lib/sessionStore';
 import { Button } from '@/components/ui/button';
 
 const LABELS: Partial<Record<string, Key>> = {
@@ -17,11 +18,17 @@ const LABELS: Partial<Record<string, Key>> = {
  * It sits in the composer's stack rather than over the window: the transcript
  * stays readable, the sidebar and settings stay usable, and the composer's own
  * height report carries the card's height so the message list keeps clear of
- * it. One request is shown at a time; answering it brings up the next one if
- * another session is waiting.
+ * it. Only the session on screen is asked about: a request from a background
+ * session waits in the store until that session is opened again.
  */
 export const PermissionDialog = memo(function PermissionDialog() {
-  const prompt = usePermissionStore((state) => state.prompts[0]);
+  const activeBackendId = useSessionStore((state) => {
+    const active = state.sessions.find((sess) => sess.id === state.activeId);
+    return active?.backendId ?? null;
+  });
+  const prompt = usePermissionStore((state) =>
+    state.prompts.find((entry) => entry.sessionId === activeBackendId),
+  );
   const answer = usePermissionStore((state) => state.answer);
   if (!prompt) return null;
 
@@ -61,7 +68,7 @@ export const PermissionDialog = memo(function PermissionDialog() {
               key={option.optionId}
               variant={option.kind.startsWith('allow') ? 'default' : 'ghost'}
               className="h-7 px-2.5 text-xs"
-              onClick={() => answer(option.optionId)}
+              onClick={() => answer(prompt.id, option.optionId)}
             >
               {label ? t(label) : option.name}
             </Button>

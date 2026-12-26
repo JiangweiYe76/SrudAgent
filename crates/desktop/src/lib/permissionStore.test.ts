@@ -68,12 +68,12 @@ describe('permissionPromptOf', () => {
 });
 
 describe('usePermissionStore', () => {
-  it('answers the first prompt with the chosen option and shows the next', () => {
+  it('answers one prompt by id with the chosen option, leaving the rest', () => {
     const store = usePermissionStore.getState();
     store.ask(prompt(1));
     store.ask(prompt(2, 's2'));
 
-    usePermissionStore.getState().answer('allow_once');
+    usePermissionStore.getState().answer(1, 'allow_once');
 
     expect(rpcRespond).toHaveBeenCalledWith(1, {
       outcome: { outcome: 'selected', optionId: 'allow_once' },
@@ -81,13 +81,32 @@ describe('usePermissionStore', () => {
     expect(usePermissionStore.getState().prompts.map((p) => p.id)).toEqual([2]);
   });
 
+  it('answers only the prompt it was given, even when it is not first', () => {
+    const store = usePermissionStore.getState();
+    store.ask(prompt(1, 's1'));
+    store.ask(prompt(2, 's2'));
+
+    usePermissionStore.getState().answer(2, 'reject_once');
+
+    expect(rpcRespond).toHaveBeenCalledTimes(1);
+    expect(rpcRespond).toHaveBeenCalledWith(2, {
+      outcome: { outcome: 'selected', optionId: 'reject_once' },
+    });
+    expect(usePermissionStore.getState().prompts.map((p) => p.id)).toEqual([1]);
+  });
+
   it('sends a cancelled outcome when told to cancel', () => {
     usePermissionStore.getState().ask(prompt(4));
-    usePermissionStore.getState().answer(null);
+    usePermissionStore.getState().answer(4, null);
     expect(rpcRespond).toHaveBeenCalledWith(4, {
       outcome: { outcome: 'cancelled' },
     });
     expect(usePermissionStore.getState().prompts).toEqual([]);
+  });
+
+  it('answers an id that is no longer queued as a no-op', () => {
+    usePermissionStore.getState().answer(9, 'allow_once');
+    expect(rpcRespond).not.toHaveBeenCalled();
   });
 
   it('cancels only the stopped session’s prompts', () => {
@@ -101,6 +120,17 @@ describe('usePermissionStore', () => {
     expect(rpcRespond).toHaveBeenCalledWith(1, {
       outcome: { outcome: 'cancelled' },
     });
+    expect(usePermissionStore.getState().prompts.map((p) => p.id)).toEqual([2]);
+  });
+
+  it('drops a finished turn’s prompts without answering them', () => {
+    const store = usePermissionStore.getState();
+    store.ask(prompt(1, 's1'));
+    store.ask(prompt(2, 's2'));
+
+    usePermissionStore.getState().clearSession('s1');
+
+    expect(rpcRespond).not.toHaveBeenCalled();
     expect(usePermissionStore.getState().prompts.map((p) => p.id)).toEqual([2]);
   });
 });
