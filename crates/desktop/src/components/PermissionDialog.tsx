@@ -1,8 +1,8 @@
 import { memo } from 'react';
+import { TriangleAlert } from 'lucide-react';
 import { t, type Key } from '@/lib/i18n';
 import { usePermissionStore } from '@/lib/permissionStore';
 import { Button } from '@/components/ui/button';
-import { Modal, ModalContent } from '@/components/ui/modal';
 
 const LABELS: Partial<Record<string, Key>> = {
   allow_once: 'permission.allowOnce',
@@ -12,64 +12,62 @@ const LABELS: Partial<Record<string, Key>> = {
 };
 
 /**
- * The dialog shown while the agent waits for an approval.
+ * The card shown while the agent waits for an approval.
  *
- * One request is shown at a time; answering it sends the choice back and brings
- * up the next one if another session is waiting. Closing the dialog counts as a
- * rejection rather than a silent dismissal, because the turn stays blocked
- * until the agent receives an answer.
+ * It sits in the composer's stack rather than over the window: the transcript
+ * stays readable, the sidebar and settings stay usable, and the composer's own
+ * height report carries the card's height so the message list keeps clear of
+ * it. One request is shown at a time; answering it brings up the next one if
+ * another session is waiting.
  */
 export const PermissionDialog = memo(function PermissionDialog() {
   const prompt = usePermissionStore((state) => state.prompts[0]);
   const answer = usePermissionStore((state) => state.answer);
   if (!prompt) return null;
 
-  const dismiss = () => {
-    const reject =
-      prompt.options.find((option) => option.kind === 'reject_once') ??
-      prompt.options.find((option) => option.kind === 'reject_always');
-    answer(reject ? reject.optionId : null);
-  };
-
   const title =
     prompt.toolCall.title ?? prompt.toolCall.name ?? prompt.toolCall.toolCallId;
   const input = prompt.toolCall.rawInput;
 
   return (
-    <Modal open onOpenChange={(next) => !next && dismiss()}>
-      <ModalContent title={t('permission.title')} className="w-[480px]">
-        <div className="flex flex-col gap-4 p-5">
-          <p className="text-sm text-muted-foreground">
-            {t('permission.question')}
-          </p>
-          <div className="rounded-lg border border-border bg-muted px-3 py-2">
-            {title && (
-              <div className="font-mono text-xs text-foreground">{title}</div>
-            )}
-            {input !== undefined && input !== null && (
-              <pre className="mt-2 max-h-[min(20rem,40dvh)] overflow-auto font-mono text-xs break-all whitespace-pre-wrap text-muted-foreground">
-                {JSON.stringify(input, null, 2)}
-              </pre>
-            )}
-          </div>
-          <div className="flex flex-wrap justify-end gap-2">
-            {prompt.options.map((option) => {
-              const label = LABELS[option.kind];
-              return (
-                <Button
-                  key={option.optionId}
-                  variant={
-                    option.kind.startsWith('allow') ? 'default' : 'ghost'
-                  }
-                  onClick={() => answer(option.optionId)}
-                >
-                  {label ? t(label) : option.name}
-                </Button>
-              );
-            })}
-          </div>
-        </div>
-      </ModalContent>
-    </Modal>
+    <section
+      aria-label={t('permission.title')}
+      className="rounded-2xl border border-border bg-background p-3 text-sm shadow-[0_2px_12px_rgba(0,0,0,0.10)] dark:shadow-[0_2px_12px_rgba(0,0,0,0.55)]"
+    >
+      <div className="flex min-w-0 items-center gap-2">
+        <TriangleAlert className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+        <span className="shrink-0 text-xs font-semibold text-foreground">
+          {t('permission.title')}
+        </span>
+        {title && (
+          <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
+            {title}
+          </span>
+        )}
+      </div>
+      <p className="mt-1 text-xs text-muted-foreground">
+        {t('permission.question')}
+      </p>
+      {input !== undefined && input !== null && (
+        <pre className="mt-2 max-h-[min(8rem,24dvh)] overflow-auto rounded-md bg-muted px-2 py-1.5 font-mono text-xs break-all whitespace-pre-wrap text-foreground">
+          {JSON.stringify(input, null, 2)}
+        </pre>
+      )}
+      <div className="mt-2.5 flex flex-wrap justify-end gap-1.5">
+        {prompt.options.map((option) => {
+          const label = LABELS[option.kind];
+          return (
+            <Button
+              key={option.optionId}
+              variant={option.kind.startsWith('allow') ? 'default' : 'ghost'}
+              className="h-7 px-2.5 text-xs"
+              onClick={() => answer(option.optionId)}
+            >
+              {label ? t(label) : option.name}
+            </Button>
+          );
+        })}
+      </div>
+    </section>
   );
 });

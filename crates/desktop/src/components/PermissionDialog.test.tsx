@@ -79,22 +79,34 @@ function button(label: string): HTMLButtonElement {
   return found as HTMLButtonElement;
 }
 
+function card(): Element | null {
+  return container.querySelector('section[aria-label="Allow this tool call?"]');
+}
+
 describe('PermissionDialog', () => {
   it('shows nothing while no request is waiting', () => {
     act(() => {
       root.render(<PermissionDialog />);
     });
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(card()).toBeNull();
   });
 
-  it('shows the call and its input, and sends the chosen option', async () => {
+  it('renders an inline card in place rather than a full-screen dialog', () => {
     ask();
     act(() => {
       root.render(<PermissionDialog />);
     });
-    expect(document.body.textContent).toContain('Allow this tool call?');
+    expect(card()).not.toBeNull();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(document.body.textContent).toContain('Run cargo test');
     expect(document.body.textContent).toContain('"command": "cargo test"');
+  });
+
+  it('sends the chosen option and leaves the card out of the layout', async () => {
+    ask();
+    act(() => {
+      root.render(<PermissionDialog />);
+    });
     expect(button('Allow once')).toBeTruthy();
     expect(button('Always allow')).toBeTruthy();
     expect(button('Reject')).toBeTruthy();
@@ -107,23 +119,6 @@ describe('PermissionDialog', () => {
     expect(rpcRespond).toHaveBeenCalledWith(5, {
       outcome: { outcome: 'selected', optionId: 'allow_always' },
     });
-    expect(document.querySelector('[role="dialog"]')).toBeNull();
-  });
-
-  it('treats closing the dialog as a rejection', async () => {
-    ask();
-    act(() => {
-      root.render(<PermissionDialog />);
-    });
-    const close = document.querySelector<HTMLButtonElement>(
-      '[role="dialog"] button[aria-label="Close"]',
-    );
-    expect(close).not.toBeNull();
-    await act(async () => {
-      close!.click();
-    });
-    expect(rpcRespond).toHaveBeenCalledWith(5, {
-      outcome: { outcome: 'selected', optionId: 'reject_once' },
-    });
+    expect(card()).toBeNull();
   });
 });
