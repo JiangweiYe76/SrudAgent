@@ -103,8 +103,8 @@ pub struct TurnOptions<'a> {
     /// How many read-only tool calls a step runs at the same time.
     ///
     /// Writes, executions, network calls, and tools of unknown risk always run
-    /// one at a time; only consecutive read-only calls are batched. Zero is
-    /// treated as one.
+    /// one at a time; only consecutive read-only calls are batched. The value
+    /// is clamped to `1..=MAX_PARALLEL_TOOL_CALLS`.
     pub max_parallel_tool_calls: usize,
     /// Asked before a tool call whose risk is not `ReadOnly`: a write, a
     /// command, a network call, or a tool that declares no risk.

@@ -278,7 +278,7 @@ pub(super) async fn run_step(
     close_announced(journal, &announced);
     flush_usage(journal, usage, timing.finish()).await;
 
-    let limit = max_parallel_tool_calls.max(1);
+    let limit = max_parallel_tool_calls.clamp(1, super::MAX_PARALLEL_TOOL_CALLS);
     let mut unrun = recorded.into_iter().peekable();
     while let Some((call, arguments)) = unrun.next() {
         if cancel.is_cancelled() {

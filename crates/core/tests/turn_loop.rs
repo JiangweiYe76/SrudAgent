@@ -2231,6 +2231,60 @@ async fn read_only_tool_calls_run_in_parallel_and_record_in_order() {
     );
 }
 
+#[tokio::test]
+async fn a_parallel_limit_above_the_top_runs_in_capped_batches() {
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let mut tools = ToolRegistry::new();
+    tools
+        .register(RegisteredTool::builtin(
+            Risk::ReadOnly,
+            Arc::new(SlowRead {
+                active,
+                peak: Arc::clone(&peak),
+            }),
+        ))
+        .expect("unique name");
+    let mut step: Vec<Result<ModelEvent, ModelError>> = (0..srud_core::MAX_PARALLEL_TOOL_CALLS + 6)
+        .map(|index| {
+            Ok(ModelEvent::ToolCall {
+                call_id: format!("c{index}"),
+                name: "slow".into(),
+                arguments: format!(r#"{{"id":"{index}","delay_ms":60}}"#),
+            })
+        })
+        .collect();
+    step.push(done());
+    let client = Scripted::new(vec![step, vec![text("done"), done()]]);
+    let session = session();
+    let log = Volatile::new();
+
+    let result = srud_core::run_turn_with(
+        &session,
+        TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        },
+        srud_core::TurnOptions {
+            max_parallel_tool_calls: usize::MAX,
+            ..srud_core::TurnOptions::default()
+        },
+        client.as_ref(),
+        &tools,
+        &log,
+        &Recorder::default(),
+    )
+    .await
+    .expect("turn runs");
+
+    assert_eq!(result.reason, TurnEndReason::Completed);
+    assert_eq!(
+        peak.load(Ordering::SeqCst),
+        srud_core::MAX_PARALLEL_TOOL_CALLS,
+        "a limit above the top runs no more than the cap at once"
+    );
+}
+
 /// A gate that records every question and answers with one fixed decision.
 struct TestGate {
     decision: srud_core::permission::PermissionDecision,

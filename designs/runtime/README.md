@@ -56,7 +56,7 @@ There is no step limit or token budget in the runtime; a turn ends when the mode
 - on `Done`, records reasoning first (if any) and then the assistant message (if any), so replay order matches arrival order;
 - if there were no tool calls, closes any announced-but-incomplete calls as failed and returns `Finished`;
 - otherwise records every `FunctionCall` in order (before usage), records usage, and executes the calls:
-  - consecutive `Risk::ReadOnly` calls run in batches of at most `max_parallel_tool_calls` (default 10); writes, executions, network calls, and unknown-risk tools run alone;
+  - consecutive `Risk::ReadOnly` calls run in batches of at most `max_parallel_tool_calls` (default 10, clamped to 1–64); writes, executions, network calls, and unknown-risk tools run alone;
   - results are recorded in the original call order, each `FunctionCallOutput` emitting `ToolCallEnd` with the outcome;
   - a tool that ran and failed returns `ToolOutcome::failure` (text prefixed with `[tool error]`);
   - an unknown tool or rejected arguments become a failed outcome without running anything;

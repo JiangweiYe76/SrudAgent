@@ -430,6 +430,27 @@ mod tests {
     use srud_protocol::error::{INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND};
 
     #[test]
+    fn the_parallel_tool_call_limit_is_clamped_to_its_range() {
+        let agent =
+            Agent::new(scripted(vec![]), crate::standard_tools()).with_max_parallel_tool_calls(999);
+        assert_eq!(
+            agent.runtime.max_parallel_tool_calls(),
+            srud_core::MAX_PARALLEL_TOOL_CALLS,
+            "a limit above the top is capped"
+        );
+
+        agent.set_max_parallel_tool_calls(0);
+        assert_eq!(
+            agent.runtime.max_parallel_tool_calls(),
+            1,
+            "a zero limit still runs one call at a time"
+        );
+
+        agent.set_max_parallel_tool_calls(12);
+        assert_eq!(agent.runtime.max_parallel_tool_calls(), 12);
+    }
+
+    #[test]
     fn a_tool_policy_filters_the_agent_set() {
         use srud_core::tools::{ToolId, ToolSource};
 

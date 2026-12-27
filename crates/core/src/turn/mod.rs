@@ -36,6 +36,12 @@ pub use lifecycle::{run_turn, run_turn_after, run_turn_with, TurnOptions};
 /// How many read-only tool calls one step runs at the same time by default.
 pub const DEFAULT_MAX_PARALLEL_TOOL_CALLS: usize = 10;
 
+/// The most read-only tool calls one step runs at the same time.
+///
+/// What the settings panel offers as its top value; a larger limit is treated
+/// as this one.
+pub const MAX_PARALLEL_TOOL_CALLS: usize = 64;
+
 /// What a finished turn produced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TurnResult {

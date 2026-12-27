@@ -57,7 +57,7 @@ pub use tools::{
 };
 pub use turn::{
     run_turn, run_turn_after, run_turn_with, TurnError, TurnOptions, TurnResult,
-    DEFAULT_MAX_PARALLEL_TOOL_CALLS,
+    DEFAULT_MAX_PARALLEL_TOOL_CALLS, MAX_PARALLEL_TOOL_CALLS,
 };
 pub use types::{
     Event, EventSink, Op, ResponseItem, Role, SessionId, TurnEndReason, TurnId, TurnInput,
