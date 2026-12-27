@@ -14,8 +14,7 @@ pub(super) async fn drive(
     tools: &ToolRegistry,
     cancel: &tokio_util::sync::CancellationToken,
     instruction: &str,
-    sandbox: &srud_sandbox::SandboxPolicy,
-    max_parallel_tool_calls: usize,
+    policy: StepPolicy<'_>,
 ) -> TurnFailure {
     let mut step: u32 = 0;
     loop {
@@ -47,19 +46,7 @@ pub(super) async fn drive(
             prompt::build_prompt(&state, tools.definitions(), instruction)
         };
 
-        let outcome = run_step(
-            journal,
-            client,
-            tools,
-            cancel,
-            request,
-            StepPolicy {
-                sandbox,
-                max_parallel_tool_calls,
-            },
-            &mut timing,
-        )
-        .await;
+        let outcome = run_step(journal, client, tools, cancel, request, policy, &mut timing).await;
 
         // The step closes however it went, so a log that stops here still says
         // which step it stopped in rather than leaving one open forever.

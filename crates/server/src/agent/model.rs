@@ -6,7 +6,7 @@
 //! thinking levels are offered; a switch re-projects the stored level onto the
 //! new model's vocabulary.
 
-use super::{parse_params, session_not_found, Agent, ModelProviders};
+use super::{parse_params, permission, session_not_found, Agent, ModelProviders};
 use crate::providers::{self};
 use crate::sessions::SessionManager;
 use serde_json::Value;
@@ -147,23 +147,38 @@ impl Agent {
         context_size(self.runtime.providers.as_ref(), &self.runtime.sessions, id)
     }
 
-    /// The model selector, as this session should be offered it.
+    /// The selectors and switches a session is offered right now.
     ///
-    /// `None` when the host configured no providers: an agent with one fixed
-    /// client has nothing to choose between, and offering an empty selector
-    /// would claim it had.
+    /// The provider catalog contributes the model and thinking selectors when
+    /// the host configures one; the session's approval choice is always
+    /// offered, since it does not depend on the catalog. `None` when the
+    /// session offers nothing at all.
     pub(super) fn config_options(&self, id: &SessionId) -> Option<Vec<SessionConfigOption>> {
-        let providers = self.runtime.providers.as_ref()?;
-        providers.store.session_config_options(
-            self.runtime.sessions.model(id).as_deref(),
-            self.runtime.sessions.thinking(id).as_deref(),
-        )
+        let mut options = self
+            .runtime
+            .providers
+            .as_ref()
+            .and_then(|providers| {
+                providers.store.session_config_options(
+                    self.runtime.sessions.model(id).as_deref(),
+                    self.runtime.sessions.thinking(id).as_deref(),
+                )
+            })
+            .unwrap_or_default();
+        if let Some(ask) = self.runtime.sessions.approval(id) {
+            options.push(permission::approval_option(ask));
+        }
+        if options.is_empty() {
+            None
+        } else {
+            Some(options)
+        }
     }
 
-    /// Chooses the model a session runs on.
+    /// Chooses the model, thinking level, or approval choice of a session.
     ///
     /// ACP's own method, not an extension: a client that knows nothing about
-    /// SrudAgent still renders the selector and can still switch. That is also
+    /// SrudAgent still renders the selectors and can still switch. That is also
     /// why the *global* default is not changed here — this request has a session
     /// id, and there is no way to say "and every other session too" in it.
     pub(super) async fn handle_set_config_option(
@@ -171,14 +186,34 @@ impl Agent {
         params: Value,
     ) -> Result<SetSessionConfigOptionResponse, AcpError> {
         let request: SetSessionConfigOptionRequest = parse_params(params)?;
-        let Some(providers) = &self.runtime.providers else {
-            return Err(AcpError::new(
-                METHOD_NOT_FOUND,
-                "this agent's model is not configurable",
-            ));
-        };
         match request.config_id.0.as_ref() {
+            permission::APPROVAL_OPTION_ID => {
+                let ask = request.value.as_bool().ok_or_else(|| {
+                    AcpError::new(INVALID_PARAMS, "the approval option takes a boolean value")
+                })?;
+                match self
+                    .runtime
+                    .sessions
+                    .set_approval(&request.session_id, ask)
+                    .await
+                {
+                    Ok(true) => {}
+                    Ok(false) => return Err(session_not_found(&request.session_id)),
+                    Err(err) => {
+                        return Err(AcpError::new(
+                            INTERNAL_ERROR,
+                            format!("cannot record the approval choice: {err}"),
+                        ));
+                    }
+                }
+            }
             providers::MODEL_OPTION_ID => {
+                let Some(providers) = &self.runtime.providers else {
+                    return Err(AcpError::new(
+                        METHOD_NOT_FOUND,
+                        "this agent's model is not configurable",
+                    ));
+                };
                 let reference = request
                     .value
                     .as_value_id()
@@ -218,6 +253,12 @@ impl Agent {
                 self.reproject_thinking(&request.session_id, &model).await?;
             }
             providers::THINKING_OPTION_ID => {
+                let Some(providers) = &self.runtime.providers else {
+                    return Err(AcpError::new(
+                        METHOD_NOT_FOUND,
+                        "this agent's model is not configurable",
+                    ));
+                };
                 let value = request
                     .value
                     .as_value_id()
@@ -382,8 +423,12 @@ mod tests {
         let result = new_session_result(&agent).await;
         let options = result["configOptions"]
             .as_array()
-            .expect("a model selector");
-        assert_eq!(options.len(), 1, "the model option is the only one offered");
+            .expect("the model selector and the approval switch");
+        assert_eq!(
+            options.len(),
+            2,
+            "the model option and the approval switch are offered"
+        );
         let option = &options[0];
         assert_eq!(option["id"], json!("model"));
         assert_eq!(option["category"], json!("model"));
@@ -406,6 +451,11 @@ mod tests {
             .map(|value| value["value"].as_str().unwrap())
             .collect();
         assert_eq!(values, ["openai/small", "openai/large"]);
+        let approval = &options[1];
+        assert_eq!(approval["id"], json!("approval"));
+        assert_eq!(approval["category"], json!("_approval"));
+        assert_eq!(approval["type"], json!("boolean"));
+        assert_eq!(approval["currentValue"], json!(true));
     }
 
     #[tokio::test]
@@ -564,8 +614,10 @@ mod tests {
         let result = choose(&agent, &session_id, "openai/small").await;
         assert_eq!(
             result["configOptions"].as_array().expect("options").len(),
-            1
+            2,
+            "the model option and the approval switch remain"
         );
+        assert_eq!(result["configOptions"][1]["id"], json!("approval"));
         let result = choose(&agent, &session_id, "thinking/m").await;
         assert_eq!(result["configOptions"][1]["currentValue"], json!("low"));
 
@@ -647,19 +699,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_agent_without_providers_offers_no_model_option() {
+    async fn an_agent_without_providers_offers_only_the_approval_switch() {
         let agent = agent(scripted(vec![]));
         initialize(&agent).await;
         let _home = home();
 
         let result = new_session_result(&agent).await;
-        assert!(
-            result["configOptions"].is_null(),
-            "a fixed client has nothing to choose between"
-        );
+        let options = result["configOptions"]
+            .as_array()
+            .expect("the approval switch");
+        assert_eq!(options.len(), 1);
+        assert_eq!(options[0]["id"], json!("approval"));
+        assert_eq!(options[0]["type"], json!("boolean"));
+        assert_eq!(options[0]["currentValue"], json!(true));
 
-        // The method is not merely unpopulated — it is refused outright, matching
-        // what the capabilities promised.
+        // A fixed client still has nothing to choose between, so the model
+        // option stays refused.
         let error = error_of(
             agent
                 .handle(request(
@@ -673,6 +728,22 @@ mod tests {
                 .await,
         );
         assert_eq!(i32::from(error.code), METHOD_NOT_FOUND);
+
+        // The approval switch does not depend on a provider catalog.
+        let changed = result_of(
+            agent
+                .handle(request(
+                    SESSION_SET_CONFIG_OPTION,
+                    json!({
+                        "sessionId": result["sessionId"].as_str().unwrap(),
+                        "configId": "approval",
+                        "type": "boolean",
+                        "value": false,
+                    }),
+                ))
+                .await,
+        );
+        assert_eq!(changed["configOptions"][0]["currentValue"], json!(false));
     }
 
     #[tokio::test]

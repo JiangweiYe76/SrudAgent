@@ -20,6 +20,7 @@ import {
   listSessions,
   newSession,
   onNotify,
+  setSessionApproval,
   setSessionModel,
   setSessionMode,
   setSessionThinking,
@@ -75,12 +76,14 @@ import {
   invalidateOptions,
   offers,
   refreshOptionsOf,
+  setApprovalOf,
   setModelOf,
   setOptionsVersionOf,
   setSandboxModeOf,
   setThinkingOf,
 } from './session/settings';
 import { applyUpdate, withoutOutput } from './session/update';
+import { permissionPromptOf, usePermissionStore } from './permissionStore';
 
 export {
   attachmentsFor,
@@ -153,6 +156,8 @@ export interface SessionState {
   setModel: (model: string) => void;
   setThinking: (level: string) => void;
   setSandboxMode: (mode: string) => void;
+  // Switches whether the active session asks before gated tool calls.
+  setApproval: (ask: boolean) => void;
   renameSession: (id: string, title: string) => void;
   // Copies the session's history into a session of its own and opens it. The
   // fork is a backend session from the first moment: a draft has nothing there
@@ -197,7 +202,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
 
       try {
         await initialize();
-        onNotify((method, params) => {
+        onNotify((method, params, id) => {
+          if (method === 'session/request_permission') {
+            const prompt =
+              id === undefined ? null : permissionPromptOf(id, params);
+            if (prompt) usePermissionStore.getState().ask(prompt);
+            return;
+          }
           if (method === SRUD_SESSION_MCP_STATUS) {
             applyMcpStatus(params);
             return;
@@ -436,6 +447,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
           let options: SessionOptions = {
             model: created.model,
             thinking: created.thinking,
+            approval: created.approval,
           };
           if (
             options.model &&
@@ -473,6 +485,25 @@ export const useSessionStore = create<SessionState>((set, get) => ({
               toast.error(t('session.settingFailed'));
             }
           }
+          // The approval choice is independent of the model, so it is applied
+          // last: a model switch returns the whole option set and would carry
+          // the session's default over a draft choice if run after it.
+          const chosenApproval = draft?.approval?.currentValue;
+          if (
+            options.approval &&
+            typeof chosenApproval === 'boolean' &&
+            chosenApproval !== options.approval.currentValue
+          ) {
+            try {
+              options = await setSessionApproval(
+                created.sessionId,
+                options.approval.configId,
+                chosenApproval,
+              );
+            } catch {
+              toast.error(t('session.settingFailed'));
+            }
+          }
           const draftTitle =
             get()
               .sessions.find((s) => s.id === sessionId)
@@ -505,6 +536,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
                       thinking: options.thinking,
                       optionsVersion,
                       sandboxMode,
+                      approval: options.approval,
                       mcpStatus: pendingStatus ?? sess.mcpStatus,
                     }
                   : sess,
@@ -544,6 +576,10 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   stopTurn: () => {
     const session = get().sessions.find((s) => s.id === get().activeId);
     if (!isBusy(session) || !session?.backendId) return;
+    // A pending approval belongs to the turn being stopped: the prompt turn
+    // is cancelled, and ACP asks the client to answer its waiting permission
+    // request with `cancelled`.
+    usePermissionStore.getState().cancelSession(session.backendId);
     // The turn is not closed here: `session/cancel` only signals the token, and
     // the open `session/prompt` is what resolves it, as `interrupted`.
     void cancelTurn(session.backendId).catch(() => {
@@ -862,6 +898,35 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     const localId = session.id;
     void setSessionMode(session.backendId, mode)
       .then(() => setSandboxModeOf(localId, { ...options, currentValue: mode }))
+      .catch(() => toast.error(t('session.settingFailed')));
+  },
+
+  setApproval: (ask) => {
+    const session = get().sessions.find((s) => s.id === get().activeId);
+    if (!session || !session.approval) return;
+    const approval = session.approval;
+    // A draft has no agent session to switch, so the choice is recorded
+    // against the draft and applied when the first prompt creates one.
+    if (!session.backendId) {
+      set((s) => ({
+        sessions: s.sessions.map((sess) =>
+          sess.id === session.id
+            ? { ...sess, approval: { ...approval, currentValue: ask } }
+            : sess,
+        ),
+      }));
+      return;
+    }
+    const localId = session.id;
+    const optionsVersion = useProviderStore.getState().catalogVersion;
+    invalidateOptions(localId);
+    void setSessionApproval(session.backendId, approval.configId, ask)
+      .then((next) => {
+        if (next.model) setModelOf(localId, next.model);
+        setThinkingOf(localId, next.thinking);
+        setApprovalOf(localId, next.approval);
+        setOptionsVersionOf(localId, optionsVersion);
+      })
       .catch(() => toast.error(t('session.settingFailed')));
   },
 

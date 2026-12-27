@@ -17,10 +17,13 @@
 //!   session left behind. The `_srud/unstable/*` extensions that are not
 //!   implemented answer `METHOD_NOT_FOUND`, and none of them is advertised in
 //!   the capabilities.
-//! - No approval flow — `session/request_permission` has no handler; a tool
-//!   call runs unless the tool itself refuses it. Full access adds no command
-//!   policy either: `shell` runs the command as written, and the operating
-//!   system's own permissions are what remain.
+//! - Approval — in the `workspace-write` mode, a tool call that is not
+//!   read-only asks the client with `session/request_permission` and runs only
+//!   after the client picks an allow option. Read-only tools never ask, and
+//!   neither do the `read-only` and `full-access` modes. The client answers
+//!   with [`Agent::handle_response`]. Full access adds no command policy:
+//!   `shell` runs the command as written, and the operating system's own
+//!   permissions are what remain.
 //! - Prompts accept text, resource links and images; audio and embedded
 //!   resources are rejected with `INVALID_PARAMS`, matching the declared
 //!   prompt capabilities.

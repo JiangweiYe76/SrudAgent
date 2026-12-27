@@ -10,6 +10,7 @@ What can differ between sessions and how each value travels on the wire or into 
 | Model | client, or catalog default at creation | `configOptions` id `model`; `session/set_config_option` | `Model` record |
 | Thinking level | client | `configOptions` id `reasoning`; `session/set_config_option` | `Thinking` record |
 | Sandbox mode | client | `modes`; `session/set_mode`; `current_mode_update` | `Sandbox` record |
+| Approval | client | `configOptions` id `approval` (boolean, category `_approval`); `session/set_config_option` | `Approval` record |
 | Tool policy | client or `tools.json` | `_meta.srud.toolPolicy` on new/load/resume | not persisted |
 | Skills | filesystem, per workspace | `_srud/unstable/skills/*` for the UI; catalog in the system instruction | not persisted (catalog reflected in `System` record) |
 | MCP servers | client on new/load/resume | `mcpServers` param; `_srud/unstable/session/mcp_status`; `_srud/unstable/mcp/*` for the catalog | not persisted |
@@ -48,6 +49,8 @@ Carried as an ACP session mode, not a config option (`crates/server/src/agent/mo
 - the mode is reported to the model in `<env-context>` / `<env-context-update>`, so a read-only session can tell the user to switch modes.
 
 See [sandbox/README.md](../sandbox/README.md).
+
+Approval is a separate session config option (`crates/server/src/agent/permission.rs`): `id: "approval"`, category `_approval`, boolean, default `true`. `session/set_config_option` records an `Approval` log entry, updates the session, and broadcasts `config_option_update`. In `workspace-write` the gate asks before a gated tool call only while the option is `true`; `read-only` and `full-access` ignore it. A fork starts with the default (`true`) and records that choice, like the sandbox mode.
 
 ## 5. Tool policy
 

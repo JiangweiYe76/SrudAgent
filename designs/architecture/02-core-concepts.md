@@ -33,7 +33,7 @@ A turn is one user submission and everything the agent does in response. On the 
 | --- | --- |
 | `Completed` | The model produced a final answer with no pending tool calls. |
 | `Interrupted` | The turn was cancelled via `session/cancel`, or closed by log repair after a crash. |
-| `Blocked` | Work could not continue because a required approval was denied. No approval flow is currently implemented; the variant exists in the domain and protocol mapping. |
+| `Blocked` | Work could not continue because a required approval was denied. A declined call is reported to the model as a failed tool result instead, so the variant exists in the domain and protocol mapping without a producer. |
 | `Error` | The model request failed (transport error, refusal, etc.). |
 
 Wire representation of turn end is defined in [05-protocol-contract.md](05-protocol-contract.md).
@@ -98,6 +98,7 @@ Context blocks (`<env-context>`, `<env-context-update>`, `<compaction-summary>`,
 | `Model { model }` | Session | Selected model reference; `None` clears it. Not validated against the provider catalog on read. |
 | `Thinking { level }` | Session | Selected thinking level (model-agnostic); `None` clears it. |
 | `Sandbox { mode }` | Session | Sandbox level in effect. Absent means the default level. |
+| `Approval { ask }` | Session | Whether non-read-only tool calls ask first. Absent means `true`. |
 | `TurnStarted { turn_id }` | Turn | A turn began. |
 | `StepStarted { turn_id, step }` | Turn | A step began. |
 | `StepEnded { turn_id, step, timing? }` | Turn | A step ended, with first-token and decode timings when tokens arrived. |

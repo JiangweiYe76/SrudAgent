@@ -3703,6 +3703,17 @@ describe('sessionStore regenerate', () => {
   });
 });
 
+// The mock server's approval switch, as one reply carries it.
+function approvalOption(currentValue: boolean) {
+  return {
+    id: 'approval',
+    name: 'Ask before running tools',
+    category: '_approval',
+    type: 'boolean',
+    currentValue,
+  };
+}
+
 describe('sessionStore sandbox mode', () => {
   it('applies a draft mode when the first prompt creates the session', async () => {
     const { useSessionStore, active, calls, waitForBackend } = await boot({
@@ -3754,5 +3765,39 @@ describe('sessionStore sandbox mode', () => {
       expect(active().sandboxMode?.currentValue).toBe('workspace-write');
     });
     expect(calls.filter((call) => call === 'session/set_mode')).toHaveLength(2);
+  });
+});
+
+describe('sessionStore approval', () => {
+  it('applies a draft choice when the first prompt creates the session', async () => {
+    const { useSessionStore, active, calls, waitForBackend } = await boot({
+      newModel: [...modelOptions('openai/gpt-4o'), approvalOption(true)],
+      switched: [...modelOptions('openai/gpt-4o'), approvalOption(false)],
+    });
+    expect(active().approval?.currentValue).toBe(true);
+
+    useSessionStore.getState().setApproval(false);
+    expect(active().approval?.currentValue).toBe(false);
+
+    useSessionStore.getState().sendTurn('hi');
+    await waitForBackend();
+
+    expect(active().approval?.currentValue).toBe(false);
+    expect(calls).toContain('session/set_config_option');
+  });
+
+  it('switches an established session and keeps the reply', async () => {
+    const { useSessionStore, active, calls, waitForBackend } = await boot({
+      newModel: [...modelOptions('openai/gpt-4o'), approvalOption(true)],
+      switched: [...modelOptions('openai/gpt-4o'), approvalOption(false)],
+    });
+    useSessionStore.getState().sendTurn('hi');
+    await waitForBackend();
+
+    useSessionStore.getState().setApproval(false);
+    await vi.waitFor(() => {
+      expect(active().approval?.currentValue).toBe(false);
+    });
+    expect(calls).toContain('session/set_config_option');
   });
 });

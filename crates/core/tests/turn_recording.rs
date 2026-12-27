@@ -144,6 +144,7 @@ fn describe(entry: &SessionEvent) -> String {
         SessionEvent::Model { .. } => "model".into(),
         SessionEvent::Thinking { .. } => "thinking".into(),
         SessionEvent::Sandbox { .. } => "sandbox".into(),
+        SessionEvent::Approval { .. } => "approval".into(),
         SessionEvent::TurnStarted { .. } => "turn_started".into(),
         SessionEvent::StepStarted { .. } => "step_started".into(),
         SessionEvent::StepEnded { .. } => "step_ended".into(),

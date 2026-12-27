@@ -1,5 +1,5 @@
 import type { ListedSession } from '../acp';
-import { DEFAULT_SANDBOX_MODE, type Session } from '../types';
+import { DEFAULT_APPROVAL, DEFAULT_SANDBOX_MODE, type Session } from '../types';
 
 import { uid } from './ids';
 
@@ -23,6 +23,7 @@ export function freshSession(cwd = ''): Session {
     thinking: null,
     optionsVersion: 0,
     sandboxMode: DEFAULT_SANDBOX_MODE,
+    approval: DEFAULT_APPROVAL,
     turns: [],
     followups: [],
     createdAt: now,
@@ -47,6 +48,7 @@ export function listedSession(info: ListedSession, now: number): Session {
     thinking: null,
     optionsVersion: 0,
     sandboxMode: DEFAULT_SANDBOX_MODE,
+    approval: DEFAULT_APPROVAL,
     turns: [],
     followups: [],
     createdAt: now,

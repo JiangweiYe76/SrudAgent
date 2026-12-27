@@ -33,7 +33,7 @@ use std::sync::OnceLock;
 
 use serde_json::Value;
 use srud_core::types::{Event, EventSink, SessionId as CoreSessionId, TurnId};
-use srud_protocol::acp::{Notification, SessionId, SessionNotification};
+use srud_protocol::acp::{Notification, Request, SessionId, SessionNotification};
 use srud_protocol::srud::meta::SrudMeta;
 use tokio::sync::broadcast;
 
@@ -93,6 +93,11 @@ pub struct EventHub {
     /// `session/update`: it carries no transcript item and must not take a
     /// sequence number from the stream.
     status_tx: broadcast::Sender<Notification<Value>>,
+    /// Requests the agent initiates towards the client, each with its own id.
+    ///
+    /// They are not notifications: the client answers through `rpc_respond`,
+    /// and the id is how the answer finds the turn that is waiting for it.
+    requests_tx: broadcast::Sender<Request<Value>>,
     seq: SeqCounter,
 }
 
@@ -102,9 +107,11 @@ impl EventHub {
     pub fn new() -> Self {
         let (tx, _rx) = broadcast::channel(CHANNEL_CAPACITY);
         let (status_tx, _status_rx) = broadcast::channel(CHANNEL_CAPACITY);
+        let (requests_tx, _requests_rx) = broadcast::channel(CHANNEL_CAPACITY);
         Self {
             tx,
             status_tx,
+            requests_tx,
             seq: SeqCounter::default(),
         }
     }
@@ -121,6 +128,20 @@ impl EventHub {
     #[must_use]
     pub fn subscribe_status(&self) -> broadcast::Receiver<Notification<Value>> {
         self.status_tx.subscribe()
+    }
+
+    /// Subscribes to the requests the agent sends to the client.
+    #[must_use]
+    pub fn subscribe_requests(&self) -> broadcast::Receiver<Request<Value>> {
+        self.requests_tx.subscribe()
+    }
+
+    /// Sends one request to the client.
+    ///
+    /// Returns `false` when no client is listening: a question nobody can
+    /// answer is refused rather than left waiting.
+    pub fn send_request(&self, request: Request<Value>) -> bool {
+        self.requests_tx.send(request).is_ok()
     }
 
     /// Broadcasts one of SrudAgent's own notifications.

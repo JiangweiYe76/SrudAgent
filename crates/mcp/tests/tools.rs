@@ -66,6 +66,30 @@ async fn every_tool_keeps_the_server_as_its_source() {
 }
 
 #[tokio::test]
+async fn reports_the_read_only_hint_a_tool_carries() {
+    let connected = connect_server("docs", mock_server())
+        .await
+        .expect("connect");
+
+    let echo = connected
+        .tools
+        .iter()
+        .find(|tool| tool.local == "echo")
+        .expect("the echo tool is listed");
+    let add = connected
+        .tools
+        .iter()
+        .find(|tool| tool.local == "add")
+        .expect("the add tool is listed");
+
+    assert!(
+        echo.read_only,
+        "the server marked echo read-only and the flag is carried"
+    );
+    assert!(!add.read_only, "a tool with no annotation is not read-only");
+}
+
+#[tokio::test]
 async fn keeps_the_name_reproducible_when_the_server_has_spaces_in_it() {
     let connected = connect_server("my server", mock_server())
         .await

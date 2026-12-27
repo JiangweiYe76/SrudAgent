@@ -1,6 +1,7 @@
 import { useProviderStore } from '../providers';
 import { readSessionOptions } from '../acp';
 import type {
+  ApprovalOptions,
   ModelOptions,
   SandboxModeOptions,
   ThinkingOptions,
@@ -32,11 +33,12 @@ export function refreshOptionsOf(localId: string) {
   if (!backendId || session.optionsVersion === version) return;
   const epoch = optionsEpoch.get(localId) ?? 0;
   void readSessionOptions(backendId)
-    .then(({ model, thinking }) => {
+    .then(({ model, thinking, approval }) => {
       // A choice made while the read was in flight is newer than its answer.
       if ((optionsEpoch.get(localId) ?? 0) !== epoch) return;
       setModelOf(localId, model);
       setThinkingOf(localId, thinking);
+      setApprovalOf(localId, approval);
       setOptionsVersionOf(localId, version);
     })
     // A failed read leaves the session showing what it had; the next turn
@@ -83,6 +85,18 @@ export function setOptionsVersionOf(localId: string, version: number) {
   useSessionStore.setState((s) => ({
     sessions: s.sessions.map((sess) =>
       sess.id === localId ? { ...sess, optionsVersion: version } : sess,
+    ),
+  }));
+}
+
+// Writes a session's approval switch, by this client's own id.
+export function setApprovalOf(
+  localId: string,
+  approval: ApprovalOptions | null,
+) {
+  useSessionStore.setState((s) => ({
+    sessions: s.sessions.map((sess) =>
+      sess.id === localId ? { ...sess, approval } : sess,
     ),
   }));
 }

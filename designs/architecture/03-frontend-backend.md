@@ -80,7 +80,7 @@ If `session/list` returns nothing, the store creates one local draft with no `ba
    - flushes buffered streamed updates, then replaces the transcript with the response copy (`_meta.srud.history`);
    - applies compaction state (`_meta.srud.compaction`, `compactionAfterTurns`);
    - seeds the sequence counter from `_meta.srud.lastSeq`;
-   - applies the model, thinking, and sandbox selectors from the response;
+   - applies the model, thinking, approval, and sandbox selectors from the response;
    - closes replayed turns named in `turns`; a turn absent from `turns` stays open.
 6. A `SESSION_NOT_FOUND` (`-32002`) reply removes the row; any other failure stores `loadError`.
 
@@ -93,7 +93,7 @@ The first prompt in a draft calls `session/new` with `{ cwd, mcpServers }`:
 - `cwd` is the directory chosen in the workspace picker, or the empty string. The agent treats an empty or unusable path as "not chosen" and creates a workspace under `$SRUD_HOME/workspaces/<session-id>`.
 - `mcpServers` is the current MCP catalog from `_srud/unstable/mcp/list`.
 
-The reply carries `sessionId`, `configOptions` (model and thinking selectors), `modes` (sandbox modes), and `_meta.srud.cwd` (the directory the session actually works in). The store then applies the draft's model/thinking choices through `session/set_config_option` if they differ from the defaults, and sends `session/prompt`.
+The reply carries `sessionId`, `configOptions` (model, thinking, and approval options), `modes` (sandbox modes), and `_meta.srud.cwd` (the directory the session actually works in). The store then applies the draft's model/thinking/approval choices through `session/set_config_option` if they differ from the defaults, and sends `session/prompt`.
 
 ### 2.4 Deleting and closing
 
@@ -131,11 +131,10 @@ Updates are applied in arrival order. Production batches state writes per animat
 
 ## 5. Reverse requests
 
-No agent-to-client JSON-RPC requests are implemented. In particular:
-
-- `session/request_permission` is never sent; tool calls run directly under the sandbox and tool policy.
-- There is no `rpc_respond` command.
-- All agent-to-client messages are notifications.
+- In `workspace-write`, the agent sends `session/request_permission` before a tool call whose risk is not read-only. Read-only tools never ask, and neither do the `read-only` and `full-access` modes: the sandbox is the boundary there.
+- A reverse request travels on `rpc_notify` like a notification, distinguished by its `id`; the frontend answers through the `rpc_respond` command with `{ outcome: { outcome: "selected", optionId } }` or `{ outcome: { outcome: "cancelled" } }`.
+- `PermissionDialog` renders the waiting request as a card above the composer, and only for the session on screen: another session's request waits in the store until that session is opened again. The card's option buttons answer it; stopping a turn answers that session's waiting request with `cancelled` before `session/cancel`.
+- "Always" choices are remembered per session: by tool name for fixed tools, by program plus plain subcommand for shell, and not offered for commands that chain, pipe, redirect, or expand, or whose program is a wrapper such as `env` or `sudo`.
 
 ## 6. Notification dispatch rules
 

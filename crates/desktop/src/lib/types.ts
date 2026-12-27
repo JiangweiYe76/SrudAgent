@@ -95,6 +95,22 @@ export const DEFAULT_SANDBOX_MODE: SandboxModeOptions = {
   ],
 };
 
+// Whether a session asks before running a tool that is not read-only.
+//
+// `currentValue` true means a gated call waits for the user; false lets it run.
+// The agent advertises the choice as an ACP boolean config option.
+export interface ApprovalOptions {
+  configId: string;
+  currentValue: boolean;
+}
+
+// The approval choice a new session starts on, and the one a draft carries
+// until the agent has answered with its own.
+export const DEFAULT_APPROVAL: ApprovalOptions = {
+  configId: 'approval',
+  currentValue: true,
+};
+
 // One file change a tool call made, as ACP's diff content block carries it:
 // the text before and after, not a patch. Drawing the comparison is the
 // renderer's job.
@@ -321,6 +337,9 @@ export interface Session {
   // The sandbox mode this conversation runs in. Null for a draft and for a
   // session the agent has not loaded yet.
   sandboxMode?: SandboxModeOptions | null;
+  // Whether this conversation asks before running a tool that is not
+  // read-only. Null for a session whose agent offered no such option.
+  approval?: ApprovalOptions | null;
   // The MCP servers this session runs with, and how far their connections got.
   // Absent until the agent reports them.
   mcpStatus?: McpStatus;

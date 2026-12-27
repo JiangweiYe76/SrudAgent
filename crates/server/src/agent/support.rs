@@ -12,7 +12,7 @@ use srud_protocol::acp::methods::{
     INITIALIZE, SESSION_NEW, SESSION_PROMPT, SESSION_SET_CONFIG_OPTION, SRUD_SESSION_ROLLOUT_READ,
 };
 use srud_protocol::acp::AGENT_METHOD_NAMES;
-use srud_protocol::transport::tauri::RpcRequest;
+use srud_protocol::transport::tauri::{RpcRequest, RpcRespond};
 use tokio_util::sync::CancellationToken;
 
 /// The method names that answer `METHOD_NOT_FOUND`, so tests can assert
@@ -54,6 +54,48 @@ pub(super) async fn prompt_titles(
         }
     }
     titles
+}
+
+/// Prompts a session and answers each permission request from `answers`.
+///
+/// Returns the prompt's reply and every permission request the agent sent,
+/// serialized as the client receives them. A request beyond the scripted
+/// answers panics: a test that expects none fails loudly.
+pub(super) async fn prompt_answering(
+    agent: &Agent,
+    session_id: &SessionId,
+    text: &str,
+    answers: impl IntoIterator<Item = &'static str>,
+) -> (RpcReply, Vec<Value>) {
+    let mut answers = answers.into_iter();
+    let mut requests = Vec::new();
+    let mut rx = agent.subscribe_requests();
+    let prompt = agent.handle(request(
+        SESSION_PROMPT,
+        json!({
+            "sessionId": session_id.0.as_ref(),
+            "prompt": [{ "type": "text", "text": text }],
+        }),
+    ));
+    tokio::pin!(prompt);
+    loop {
+        tokio::select! {
+            reply = &mut prompt => return (reply, requests),
+            received = rx.recv() => match received {
+                Ok(request) => {
+                    requests.push(serde_json::to_value(&request).unwrap());
+                    let option = answers
+                        .next()
+                        .expect("the test scripted an answer for every permission request");
+                    agent.handle_response(RpcRespond::ok(
+                        request.id,
+                        json!({ "outcome": { "outcome": "selected", "optionId": option } }),
+                    ));
+                }
+                Err(_) => return (prompt.await, requests),
+            },
+        }
+    }
 }
 
 pub(super) struct Scripted {

@@ -2,6 +2,7 @@ use chrono::Local;
 
 use crate::client::ModelClient;
 use crate::context;
+use crate::permission::PermissionGate;
 use crate::prompt;
 use crate::session::Session;
 use crate::session_log::{RecordError, SessionLog};
@@ -105,6 +106,12 @@ pub struct TurnOptions<'a> {
     /// one at a time; only consecutive read-only calls are batched. Zero is
     /// treated as one.
     pub max_parallel_tool_calls: usize,
+    /// Asked before a tool call whose risk is not `ReadOnly`: a write, a
+    /// command, a network call, or a tool that declares no risk.
+    ///
+    /// `None` lets every tool run, which is the behaviour a host without an
+    /// approval flow wants. Read-only tools never ask either way.
+    pub gate: Option<&'a dyn PermissionGate>,
 }
 
 impl Default for TurnOptions<'_> {
@@ -115,6 +122,7 @@ impl Default for TurnOptions<'_> {
             model: None,
             wake: false,
             max_parallel_tool_calls: super::DEFAULT_MAX_PARALLEL_TOOL_CALLS,
+            gate: None,
         }
     }
 }
@@ -138,6 +146,7 @@ pub async fn run_turn_with(
     let model = options.model;
     let wake = options.wake;
     let max_parallel_tool_calls = options.max_parallel_tool_calls;
+    let gate = options.gate;
 
     let guard = session.begin_turn().ok_or(TurnError::Busy)?;
     let cancel = guard.cancellation();
@@ -266,16 +275,12 @@ pub async fn run_turn_with(
         });
     }
 
-    let failure = drive(
-        &journal,
-        client,
-        tools,
-        &cancel,
-        &instruction,
-        &sandbox,
+    let policy = super::step::StepPolicy {
+        sandbox: &sandbox,
         max_parallel_tool_calls,
-    )
-    .await;
+        gate,
+    };
+    let failure = drive(&journal, client, tools, &cancel, &instruction, policy).await;
 
     // The end is announced even when it could not be recorded. A log one record
     // short is recoverable; a turn left open on the wire is not, because the

@@ -20,6 +20,7 @@ import { t } from '@/lib/i18n';
 import { isTauri, readClipboard, readImageFile } from '@/lib/acp';
 import { imageSrc } from '@/lib/images';
 import type {
+  ApprovalOptions,
   Attachment,
   BackgroundJob,
   McpStatus,
@@ -36,6 +37,8 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { ImagePreview } from '@/components/ImagePreview';
+import { ApprovalToggle } from '@/components/ApprovalToggle';
+import { PermissionDialog } from '@/components/PermissionDialog';
 import { JobsModal } from '@/components/JobsModal';
 import { SandboxModeSelect } from '@/components/SandboxModeSelect';
 import { UsageModal } from '@/components/UsageModal';
@@ -80,6 +83,11 @@ interface ChatInputProps {
   sandboxMode?: SandboxModeOptions | null;
   // Asks for another mode. The owner decides whether to apply it.
   onSandboxModeSelect?: (mode: string) => void;
+  // Whether the session asks before gated tool calls, shown under the composer
+  // while the session runs in workspace-write mode.
+  approval?: ApprovalOptions | null;
+  // Asks for the opposite approval choice.
+  onApprovalChange?: (ask: boolean) => void;
   // How far the session's MCP servers got, once the agent reports it.
   mcpStatus?: McpStatus;
   // Opens the MCP panel, the one place a failed server can be fixed.
@@ -122,6 +130,8 @@ export const ChatInput = memo(function ChatInput({
   compacting = false,
   sandboxMode,
   onSandboxModeSelect,
+  approval,
+  onApprovalChange,
   mcpStatus,
   onOpenMcp,
   jobs,
@@ -476,6 +486,13 @@ export const ChatInput = memo(function ChatInput({
             disabled={busy}
             onSelect={onSandboxModeSelect}
           />
+          {sandboxMode?.currentValue === 'workspace-write' && (
+            <ApprovalToggle
+              approval={approval}
+              disabled={busy}
+              onChange={onApprovalChange}
+            />
+          )}
           <McpStatusIndicator status={mcpStatus} onOpen={onOpenMcp} />
           <JobStatusIndicator jobs={jobs} onOpen={() => setJobsOpen(true)} />
         </div>
@@ -553,6 +570,10 @@ export const ChatInput = memo(function ChatInput({
           <ArrowDown className="h-4 w-4" />
         </Button>
       )}
+      {/* A pending approval sits above the input in the same column. Its
+          height joins this stack, so the transcript's bottom inset grows with
+          it and keeps the last message clear of the card. */}
+      <PermissionDialog />
       {/* Waiting messages are inserted into the composer rather than floating
           above it: the rows and the box are the same width and sit flush, so
           the two read as a single control. The rows take the elevated surface

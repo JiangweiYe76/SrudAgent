@@ -21,6 +21,7 @@ mod tests;
 pub use prompt::{prompt_outcome, prompt_parts};
 pub(crate) use replay::end_reason_wire;
 pub use replay::{replay_notification, step_timings};
+pub(crate) use tool::permission_tool_call;
 pub use tool::ToolDiffIndex;
 
 use srud_core::client::TokenUsage;

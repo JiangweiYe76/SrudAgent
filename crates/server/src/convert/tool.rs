@@ -50,6 +50,27 @@ pub(super) fn tool_call(
     )
 }
 
+/// The tool call a permission request names.
+///
+/// Carries the same title, kind and arguments as the call's own update, so a
+/// client that shows the request can render it from the request alone.
+pub(crate) fn permission_tool_call(
+    call_id: String,
+    name: String,
+    arguments: serde_json::Value,
+) -> ToolCallUpdate {
+    let title = tool_title(&name, &arguments);
+    let kind = tool_kind(&name);
+    ToolCallUpdate::new(
+        call_id,
+        ToolCallUpdateFields::new()
+            .name(name)
+            .kind(kind)
+            .title(title)
+            .raw_input(arguments),
+    )
+}
+
 /// The update carrying a named call's arguments, live.
 ///
 /// An update rather than a second `tool_call`, because the call already exists:

@@ -30,6 +30,9 @@ pub struct ConnectedTool {
     pub local: String,
     /// The tool, named for the model.
     pub tool: Arc<dyn AgentTool>,
+    /// Whether the server explicitly marked the tool read-only. Absent or
+    /// false is not read-only: only `readOnlyHint: true` counts.
+    pub read_only: bool,
 }
 
 /// Connects one server and returns what it declares, named for the model.
@@ -53,6 +56,11 @@ pub async fn connect_server(
         .into_iter()
         .map(|tool| {
             let local = tool.name.to_string();
+            let read_only = tool
+                .annotations
+                .as_ref()
+                .and_then(|annotations| annotations.read_only_hint)
+                == Some(true);
             let tool = Arc::new(McpTool {
                 client: Arc::clone(&client),
                 server: server.to_owned(),
@@ -61,7 +69,11 @@ pub async fn connect_server(
                 description: tool.description.as_deref().unwrap_or_default().to_owned(),
                 parameters: serde_json::Value::Object((*tool.input_schema).clone()),
             }) as Arc<dyn AgentTool>;
-            ConnectedTool { local, tool }
+            ConnectedTool {
+                local,
+                tool,
+                read_only,
+            }
         })
         .collect();
     Ok(Connected {

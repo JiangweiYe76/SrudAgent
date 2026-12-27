@@ -79,6 +79,13 @@ const en = {
     'Switch back to Workspace write, or end the session, to leave this mode.',
   'sandbox.enableFullAccess': 'Enable full access',
 
+  'approval.ask': 'Ask before tools',
+  'approval.auto': 'Run without asking',
+  'approval.hintAsk':
+    'Writing and command tool calls wait for your approval. Applies to this session.',
+  'approval.hintAuto':
+    'Writing and command tool calls run without asking. The sandbox still applies.',
+
   'empty.startChat': 'Start a new chat',
   'empty.loadingSession': 'Loading conversation…',
 
@@ -113,6 +120,9 @@ const en = {
   'turn.retry': 'Retry',
   'turn.retryFailed': 'Could not re-answer this turn.',
   'turn.stopFailed': 'Could not stop the turn.',
+  'permission.title': 'Allow this tool call?',
+  'permission.question':
+    'The agent wants to run a tool that changes files, runs a command, or uses the network.',
   'turn.error.title': 'The model request failed',
   'turn.error.authTitle': 'Provider sign-in required',
   'turn.error.rateTitle': 'Too many requests',

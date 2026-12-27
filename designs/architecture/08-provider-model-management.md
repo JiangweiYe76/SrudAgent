@@ -92,12 +92,14 @@ Because resolution is per turn, a provider added or deleted in the panel affects
 
 - **Model option**: `id: "model"`, `category: "model"`, `type: "select"`, `currentValue` = the session's reference or `""` when none, `options` grouped by provider (`{ group, name, options: [{ value, name }] }`). Providers with no models are omitted. If nothing is configured, no options are returned. If the session's current reference no longer resolves, it is appended in an `"unavailable"` group so the client can show the real state.
 - **Thinking option**: `id: "reasoning"`, `category: "thought_level"`, `type: "select"`, ungrouped options, present only when the session's model resolves and declares thinking. Options are the levels that model declares; `currentValue` is the projected level.
+- **Approval option**: not catalog-derived; the session's own boolean choice from `SessionManager::approval` is appended as `id: "approval"`, `category: "_approval"`. An empty catalog therefore still leaves the approval switch.
 
 `session/set_config_option`:
 
 - `configId: "model"` requires a string `value`. The reference is resolved before anything is recorded; an unknown reference is refused. The session's `Model` record is written, then the stored thinking level is re-projected onto the new model (`reproject_thinking`).
 - `configId: "reasoning"` requires a valid level and an existing model; a level the model does not declare is refused. The session's `Thinking` record is written.
-- Unknown `configId` → `INVALID_PARAMS`. Missing model on a reasoning change → `INVALID_PARAMS`.
+- `configId: "approval"` requires a boolean `value` (ACP flattens it as `type: "boolean"`, `value`). The session's `Approval` record is written; this works without a provider catalog.
+- Unknown `configId` → `INVALID_PARAMS`. Missing model on a reasoning change → `INVALID_PARAMS`. `model`/`reasoning` without a provider catalog → `METHOD_NOT_FOUND`.
 - The response carries the full `configOptions` list, and the same list is broadcast as a `config_option_update` `session/update`.
 
 Setting a model in a session never touches `providers.json`'s `default`. Changing the default is `_srud/unstable/provider/set_default` only.
