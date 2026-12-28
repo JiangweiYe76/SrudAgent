@@ -77,9 +77,13 @@ impl Runtime {
     }
 
     /// Replaces the parallel tool call limit for later steps.
+    ///
+    /// The stored value is clamped to `1..=MAX_PARALLEL_TOOL_CALLS`.
     pub(super) fn set_max_parallel_tool_calls(&self, value: usize) {
-        self.max_parallel_tool_calls
-            .store(value.max(1), Ordering::Relaxed);
+        self.max_parallel_tool_calls.store(
+            value.clamp(1, srud_core::MAX_PARALLEL_TOOL_CALLS),
+            Ordering::Relaxed,
+        );
     }
     /// Resolves what one turn is configured with.
     ///
