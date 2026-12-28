@@ -169,6 +169,25 @@ describe('ChatInput', () => {
     expect(onSend).not.toHaveBeenCalled();
   });
 
+  it('does not send an Enter that commits an IME composition', () => {
+    const { onSend } = render({ value: 'draft' });
+    for (const [flag, value] of [
+      ['isComposing', true],
+      ['keyCode', 229],
+    ] as const) {
+      const event = new KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+      });
+      Object.defineProperty(event, flag, { value });
+      act(() => {
+        box().dispatchEvent(event);
+      });
+    }
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
   it('sends nothing for an empty or blank draft', () => {
     const { onSend } = render({ value: '   ' });
     press('Enter');

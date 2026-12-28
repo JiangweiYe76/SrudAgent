@@ -473,6 +473,10 @@ export const ChatInput = memo(function ChatInput({
           onPaste={pasteImages}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
+              // Committing an IME composition with Enter must not send the
+              // draft before the composition has replaced it.
+              const native = e.nativeEvent;
+              if (native.isComposing || native.keyCode === 229) return;
               e.preventDefault();
               submit();
             }
