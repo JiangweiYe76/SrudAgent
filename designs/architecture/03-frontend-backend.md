@@ -133,7 +133,7 @@ Updates are applied in arrival order. Production batches state writes per animat
 
 - In `workspace-write`, the agent sends `session/request_permission` before a tool call whose risk is not read-only. Read-only tools never ask, and neither do the `read-only` and `full-access` modes: the sandbox is the boundary there.
 - A reverse request travels on `rpc_notify` like a notification, distinguished by its `id`; the frontend answers through the `rpc_respond` command with `{ outcome: { outcome: "selected", optionId } }` or `{ outcome: { outcome: "cancelled" } }`.
-- `PermissionDialog` renders the waiting request as a card above the composer, and only for the session on screen: another session's request waits in the store until that session is opened again. The card's option buttons answer it; stopping a turn answers that session's waiting request with `cancelled` before `session/cancel`.
+- `PermissionDialog` renders the waiting request as a card above the composer, and only for the session on screen: another session's request waits in the store until that session is opened again. The card's option buttons answer it; stopping a turn answers that session's waiting request with `cancelled` before `session/cancel`. The card takes focus when it appears and returns it to the element that held it before once the request is settled; while focused, `Enter` answers `allow_once` and `Escape` answers `reject_once`, and `Enter` on one of the buttons is left to the button itself.
 - "Always" choices are remembered per session: by tool name for fixed tools, by program plus plain subcommand for shell, and not offered for commands that chain, pipe, redirect, or expand, or whose program is a wrapper such as `env` or `sudo`.
 
 ## 6. Notification dispatch rules

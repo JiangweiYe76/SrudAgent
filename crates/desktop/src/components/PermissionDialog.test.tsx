@@ -95,6 +95,18 @@ function card(): Element | null {
   return container.querySelector('section[aria-label="Allow this tool call?"]');
 }
 
+function press(target: Element, init: KeyboardEventInit): KeyboardEvent {
+  const event = new KeyboardEvent('keydown', {
+    bubbles: true,
+    cancelable: true,
+    ...init,
+  });
+  act(() => {
+    target.dispatchEvent(event);
+  });
+  return event;
+}
+
 describe('PermissionDialog', () => {
   it('shows nothing while no request is waiting', () => {
     act(() => {
@@ -152,5 +164,95 @@ describe('PermissionDialog', () => {
       outcome: { outcome: 'selected', optionId: 'allow_always' },
     });
     expect(card()).toBeNull();
+  });
+
+  it('focuses the card and allows once on Enter', () => {
+    ask();
+    act(() => {
+      root.render(<PermissionDialog />);
+    });
+    expect(document.activeElement).toBe(card());
+
+    const event = press(card()!, { key: 'Enter' });
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(rpcRespond).toHaveBeenCalledWith(5, {
+      outcome: { outcome: 'selected', optionId: 'allow_once' },
+    });
+    expect(card()).toBeNull();
+  });
+
+  it('rejects once on Escape and hands focus back to the composer', () => {
+    const composer = document.createElement('textarea');
+    document.body.appendChild(composer);
+    composer.focus();
+
+    ask();
+    act(() => {
+      root.render(<PermissionDialog />);
+    });
+    expect(document.activeElement).toBe(card());
+
+    press(card()!, { key: 'Escape' });
+
+    expect(rpcRespond).toHaveBeenCalledWith(5, {
+      outcome: { outcome: 'selected', optionId: 'reject_once' },
+    });
+    expect(card()).toBeNull();
+    expect(document.activeElement).toBe(composer);
+  });
+
+  it('leaves Enter on a button to the button and ignores modified or composing Enter', () => {
+    ask();
+    act(() => {
+      root.render(<PermissionDialog />);
+    });
+
+    button('Reject').focus();
+    const onButton = press(button('Reject'), { key: 'Enter' });
+    expect(onButton.defaultPrevented).toBe(false);
+    expect(rpcRespond).not.toHaveBeenCalled();
+
+    const modified = press(card()!, { key: 'Enter', ctrlKey: true });
+    expect(modified.defaultPrevented).toBe(false);
+
+    const composing = press(card()!, { key: 'Enter', isComposing: true });
+    expect(composing.defaultPrevented).toBe(false);
+
+    expect(rpcRespond).not.toHaveBeenCalled();
+    expect(card()).not.toBeNull();
+  });
+
+  it('does not answer with an always option when the once option is missing', () => {
+    usePermissionStore.setState({
+      prompts: [
+        {
+          id: 9,
+          sessionId: 's1',
+          toolCall: { toolCallId: 'c1', name: 'shell' },
+          options: [
+            {
+              optionId: 'allow_always',
+              name: 'Always allow',
+              kind: 'allow_always',
+            },
+            {
+              optionId: 'reject_always',
+              name: 'Always reject',
+              kind: 'reject_always',
+            },
+          ],
+        },
+      ],
+    });
+    act(() => {
+      root.render(<PermissionDialog />);
+    });
+
+    press(card()!, { key: 'Enter' });
+    press(card()!, { key: 'Escape' });
+
+    expect(rpcRespond).not.toHaveBeenCalled();
+    expect(card()).not.toBeNull();
   });
 });

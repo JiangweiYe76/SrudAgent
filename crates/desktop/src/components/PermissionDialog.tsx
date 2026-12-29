@@ -1,7 +1,11 @@
-import { memo } from 'react';
+import { memo, useEffect, useRef, type KeyboardEvent } from 'react';
 import { TriangleAlert } from 'lucide-react';
 import { t } from '@/lib/i18n';
-import { usePermissionStore } from '@/lib/permissionStore';
+import {
+  usePermissionStore,
+  type PermissionOption,
+  type PermissionPrompt,
+} from '@/lib/permissionStore';
 import { useSessionStore } from '@/lib/sessionStore';
 import { Button } from '@/components/ui/button';
 
@@ -22,8 +26,58 @@ export const PermissionDialog = memo(function PermissionDialog() {
   const prompt = usePermissionStore((state) =>
     state.prompts.find((entry) => entry.sessionId === activeBackendId),
   );
-  const answer = usePermissionStore((state) => state.answer);
   if (!prompt) return null;
+  return <PromptCard key={prompt.id} prompt={prompt} />;
+});
+
+/** One waiting request, focused while it is on screen. */
+function PromptCard({ prompt }: { prompt: PermissionPrompt }) {
+  const answer = usePermissionStore((state) => state.answer);
+  const cardRef = useRef<HTMLElement>(null);
+
+  // Takes focus when the card appears and hands it back to whatever held it
+  // before once the request is answered or withdrawn.
+  useEffect(() => {
+    const previous = document.activeElement;
+    cardRef.current?.focus();
+    return () => {
+      if (
+        previous instanceof HTMLElement &&
+        previous !== document.body &&
+        document.contains(previous)
+      ) {
+        previous.focus();
+      }
+    };
+  }, []);
+
+  // Only the once options answer keys: a missing one must not fall back to an
+  // always choice the user did not pick.
+  const option = (
+    kind: 'allow_once' | 'reject_once',
+  ): PermissionOption | undefined =>
+    prompt.options.find((entry) => entry.kind === kind);
+
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)
+      return;
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey)
+      return;
+    if (event.key !== 'Enter' && event.key !== 'Escape') return;
+    // Enter on a button is the button's own activation.
+    if (
+      event.key === 'Enter' &&
+      event.target instanceof Element &&
+      event.target.closest('button, a[href], [role="button"]')
+    ) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.repeat) return;
+    const chosen = option(event.key === 'Enter' ? 'allow_once' : 'reject_once');
+    if (chosen) answer(prompt.id, chosen.optionId);
+  };
 
   const title =
     prompt.toolCall.title ?? prompt.toolCall.name ?? prompt.toolCall.toolCallId;
@@ -31,8 +85,11 @@ export const PermissionDialog = memo(function PermissionDialog() {
 
   return (
     <section
+      ref={cardRef}
+      tabIndex={-1}
+      onKeyDown={onKeyDown}
       aria-label={t('permission.title')}
-      className="rounded-2xl border border-border bg-background p-3 text-sm shadow-[0_2px_12px_rgba(0,0,0,0.10)] dark:shadow-[0_2px_12px_rgba(0,0,0,0.55)]"
+      className="rounded-2xl border border-border bg-background p-3 text-sm shadow-[0_2px_12px_rgba(0,0,0,0.10)] outline-none dark:shadow-[0_2px_12px_rgba(0,0,0,0.55)]"
     >
       <div className="flex min-w-0 items-center gap-2">
         <TriangleAlert className="h-3.5 w-3.5 shrink-0 text-amber-500" />
@@ -54,17 +111,17 @@ export const PermissionDialog = memo(function PermissionDialog() {
         </pre>
       )}
       <div className="mt-2.5 flex flex-wrap justify-end gap-1.5">
-        {prompt.options.map((option) => (
+        {prompt.options.map((entry) => (
           <Button
-            key={option.optionId}
-            variant={option.kind.startsWith('allow') ? 'default' : 'ghost'}
+            key={entry.optionId}
+            variant={entry.kind.startsWith('allow') ? 'default' : 'ghost'}
             className="h-7 px-2.5 text-xs"
-            onClick={() => answer(prompt.id, option.optionId)}
+            onClick={() => answer(prompt.id, entry.optionId)}
           >
-            {option.name}
+            {entry.name}
           </Button>
         ))}
       </div>
     </section>
   );
-});
+}
