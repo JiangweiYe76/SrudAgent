@@ -39,7 +39,7 @@ Model Context Protocol integration: a client library in `crates/mcp`, a per-sess
    - if no server connected, the session is marked failed with the joined error list;
    - otherwise the rebuilt registry, server instructions, failures, and diagnostics are stored on the session.
 4. **Instructions**: connected servers' non-empty instructions become one `MCP servers` prompt section (`## <server>` per server) added to the turn's profile.
-5. **First prompt**: `await_startup` waits up to `STARTUP_WAIT = 5s` for the initial connection round, once per session. A slow server cannot hold the conversation; its tools are simply absent from that turn.
+5. **Startup wait**: `await_startup` waits up to `STARTUP_WAIT = 5s` for the initial connection round, once per session. A turn that opens a session records and announces its opening before the wait, so the env-context block and input reach the client at once; the wait only holds the model request, and a server still connecting when it ends is simply absent from that turn.
 6. **Re-open**: a live session whose phase is `connecting` or `ready` keeps its connections; `attach_if_needed` only republishes the last status. A session whose servers all failed is retried with the list from the new request.
 7. **Tools per turn**: the turn resolves the session's MCP registry (falling back to the agent's builtin registry) when the turn starts, so a `session/load` during a turn does not change the tool set mid-turn.
 8. **Cleanup**: `session/delete` and `session/close` drop the live session and abort a pending connect task; dropping the stored tools drops the connections and stops spawned servers.

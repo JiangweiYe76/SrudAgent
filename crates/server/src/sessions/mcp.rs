@@ -36,8 +36,8 @@ pub struct McpInstructions {
 
 /// How far a session's MCP servers have got.
 ///
-/// A session answers before its servers do, so this is what the first prompt
-/// reads: the tools a server contributes arrive when it is ready.
+/// A session answers before its servers do, so this is what the first turn's
+/// plan reads: the tools a server contributes arrive when it is ready.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum McpPhase {
     /// The session asked for no servers.

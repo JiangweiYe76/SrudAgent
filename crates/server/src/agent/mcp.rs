@@ -3,8 +3,8 @@
 //! `session/new`, `session/load` and `session/resume` all carry `mcpServers`.
 //! A session answers as soon as it is registered; the servers connect in the
 //! background, and the tools they declare are attached when they are ready.
-//! The first prompt waits for them for a bounded time, so a slow server cannot
-//! hold the conversation.
+//! The first turn's model request waits for them for a bounded time, so a slow
+//! server cannot hold the conversation.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -32,10 +32,12 @@ const START_TIMEOUT: Duration = Duration::from_secs(30);
 /// processes started together rather than the work left to do.
 const MAX_CONCURRENT_CONNECTS: usize = 4;
 
-/// How long a first prompt waits for servers that are still connecting.
+/// How long the first turn's model request waits for servers that are still
+/// connecting.
 ///
-/// The session itself never waits: this is the point where the model's tool
-/// list would otherwise silently lack what the user configured.
+/// The session itself never waits: the turn opens and announces its input at
+/// once, and this is the point where the model's tool list would otherwise
+/// silently lack what the user configured.
 const STARTUP_WAIT: Duration = Duration::from_secs(5);
 
 /// The MCP servers a session attaches, and the lifecycle around them.
@@ -153,7 +155,8 @@ impl McpService {
         );
     }
 
-    /// Waits for a session's servers before its first turn reads the tools.
+    /// Waits for a session's servers before the turn that opened the session
+    /// builds its model request.
     ///
     /// Bounded: a server that does not answer in time does not hold the
     /// conversation, and its tools are simply absent from this turn.
@@ -400,7 +403,9 @@ mod tests {
     use serde_json::{json, Value};
     use srud_core::client::{ModelClient, ModelError, ModelEvent, ModelRequest, ModelStream};
     use srud_core::types::ResponseItem;
-    use srud_protocol::acp::methods::{SESSION_CLOSE, SESSION_LIST, SESSION_LOAD, SESSION_NEW};
+    use srud_protocol::acp::methods::{
+        SESSION_CANCEL, SESSION_CLOSE, SESSION_LIST, SESSION_LOAD, SESSION_NEW, SESSION_PROMPT,
+    };
     use tokio_util::sync::CancellationToken;
 
     /// A client that answers one round at a time, so a turn can call a tool and
@@ -552,6 +557,73 @@ mod tests {
             .tools(&id)
             .expect("the tools arrive later");
         assert!(tools.contains("mcp__docs__echo"));
+    }
+
+    #[tokio::test]
+    async fn a_slow_server_does_not_hold_the_environment_block() {
+        let _home = home();
+        let agent = agent(scripted(vec![]));
+        initialize(&agent).await;
+        let mut rx = agent.subscribe();
+
+        let reply = result_of(
+            agent
+                .handle(request(
+                    SESSION_NEW,
+                    json!({ "cwd": "", "mcpServers": [slow_server("2")] }),
+                ))
+                .await,
+        );
+        let id = SessionId::new(reply["sessionId"].as_str().expect("an id").to_owned());
+
+        let prompt = agent.handle(request(
+            SESSION_PROMPT,
+            json!({
+                "sessionId": id.0.as_ref(),
+                "prompt": [{ "type": "text", "text": "hello" }],
+            }),
+        ));
+        tokio::pin!(prompt);
+
+        // The server holds its first answer for two seconds; the env-context
+        // block rides the turn's opening and must not wait for it.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(1000);
+        let saw_context = tokio::time::timeout_at(deadline, async {
+            loop {
+                tokio::select! {
+                    reply = &mut prompt => {
+                        panic!("the prompt settled before the block arrived: {reply:?}")
+                    }
+                    received = rx.recv() => {
+                        let notification = received.expect("the status stream is open");
+                        let value = serde_json::to_value(&notification).unwrap();
+                        let update = &value["params"]["update"];
+                        if update["sessionUpdate"] != json!("user_message_chunk") {
+                            continue;
+                        }
+                        let text = update["content"]["text"].as_str().unwrap_or_default();
+                        if text.starts_with("<env-context>") {
+                            return;
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .is_ok();
+
+        // Stop the turn and let the prompt settle behind the server's answer.
+        let _ = agent
+            .handle(request(
+                SESSION_CANCEL,
+                json!({ "sessionId": id.0.as_ref() }),
+            ))
+            .await;
+        let _ = prompt.await;
+        assert!(
+            saw_context,
+            "the environment block waited for the server to start"
+        );
     }
 
     #[tokio::test]

@@ -97,7 +97,6 @@ impl Runtime {
         TurnPlan {
             profile,
             tools: self.mcp.tools(id, &self.tools),
-            model_label: model_label(self.providers.as_ref(), &self.sessions, id),
         }
     }
 
@@ -145,8 +144,6 @@ pub(super) struct TurnPlan {
     pub profile: AgentProfile,
     /// The tools this turn may call.
     pub tools: Arc<ToolRegistry>,
-    /// The model as the model itself reads it.
-    pub model_label: Option<String>,
 }
 
 impl TurnPlan {
@@ -252,29 +249,88 @@ impl BoundTurn {
     /// The inputs are resolved once, before the turn starts: a `session/load`
     /// that lands while it runs replaces the session's set, and the turn keeps
     /// the one it was asked to run with.
+    ///
+    /// A session whose instruction blocks are not settled yet opens the turn
+    /// before its servers are waited for: the env-context block and the input
+    /// reach the client while the connections finish, and only the plan the
+    /// model request is built from waits. Every later turn already knows its
+    /// blocks, so its plan is resolved before the turn opens.
     pub async fn run(self, request: TurnRequest) -> Result<srud_core::turn::TurnResult, AcpError> {
-        let plan = self
-            .run
-            .runtime
-            .plan(&self.run.session_id, &self.run.profile);
+        let TurnRequest {
+            input,
+            opening,
+            wake,
+        } = request;
         let gate = SessionGate::new(self.run.session_id.clone(), self.run.runtime.clone());
-        let result = srud_core::turn::run_turn_with(
-            &self.run.session,
-            request.input,
-            srud_core::TurnOptions {
-                opening: request.opening,
-                sections: plan.sections(),
-                model: plan.model_label.as_deref(),
-                wake: request.wake,
-                max_parallel_tool_calls: self.run.runtime.max_parallel_tool_calls(),
-                gate: Some(&gate),
-            },
-            self.run.client.as_ref(),
-            plan.tools.as_ref(),
-            self.run.log.as_ref(),
-            &self.sink,
-        )
-        .await;
+        let model = model_label(
+            self.run.runtime.providers.as_ref(),
+            &self.run.runtime.sessions,
+            &self.run.session_id,
+        );
+        let max_parallel_tool_calls = self.run.runtime.max_parallel_tool_calls();
+        // Read before the branch: the state guard must not be held across an await.
+        let settles_blocks = self.run.session.state().sections().is_none();
+        let result = if settles_blocks {
+            let opened = srud_core::open_turn(
+                &self.run.session,
+                input,
+                srud_core::OpenOptions {
+                    opening,
+                    model: model.as_deref(),
+                    wake,
+                },
+                None,
+                self.run.log.as_ref(),
+                &self.sink,
+            )
+            .await
+            .map_err(turn_error)?;
+            self.run
+                .runtime
+                .mcp
+                .await_startup(&self.run.session_id)
+                .await;
+            let plan = self
+                .run
+                .runtime
+                .plan(&self.run.session_id, &self.run.profile);
+            opened
+                .run(
+                    plan.sections(),
+                    self.run.client.as_ref(),
+                    plan.tools.as_ref(),
+                    max_parallel_tool_calls,
+                    Some(&gate),
+                )
+                .await
+        } else {
+            self.run
+                .runtime
+                .mcp
+                .await_startup(&self.run.session_id)
+                .await;
+            let plan = self
+                .run
+                .runtime
+                .plan(&self.run.session_id, &self.run.profile);
+            srud_core::turn::run_turn_with(
+                &self.run.session,
+                input,
+                srud_core::TurnOptions {
+                    opening,
+                    sections: plan.sections(),
+                    model: model.as_deref(),
+                    wake,
+                    max_parallel_tool_calls,
+                    gate: Some(&gate),
+                },
+                self.run.client.as_ref(),
+                plan.tools.as_ref(),
+                self.run.log.as_ref(),
+                &self.sink,
+            )
+            .await
+        };
         result.map_err(turn_error)
     }
 }
