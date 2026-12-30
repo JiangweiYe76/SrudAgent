@@ -29,12 +29,8 @@ Steps:
 3. `session/prompt` parses the `prompt` blocks (`prompt_parts`: text, resource links as Markdown, images; audio and embedded resources are rejected with `INVALID_PARAMS`).
 4. `handle_prompt` acquires the shared `prompt_gate` read lock, checks shutdown, resolves the session and its log, resolves the model client, and binds the turn sink. Binding fails with `SESSION_BUSY` if the session already has an active turn.
 5. The first prompt names an untitled session from its text (up to 60 characters) and broadcasts a `session_info_update`.
-6. The first prompt waits up to 5 seconds for the session's MCP servers to finish connecting.
-7. `run_turn_with` runs the turn loop:
-   - records `TurnStarted`;
-   - records and emits the user message (and images);
-   - inserts a context block when the instruction no longer describes the session;
-   - runs steps until the model produces a final answer with no tool calls, the turn is interrupted, an error occurs, or steered input requires another step.
+6. The turn records and announces its opening: `TurnStarted`, a context block (first turn or changes), any steers left over from a previous turn, the user message and images. On the first turn the opening is recorded and announced before waiting up to 5 seconds for the session's MCP servers to finish connecting; the wait holds only the model request.
+7. The turn loop settles the instruction once per session and runs steps until the model produces a final answer with no tool calls, the turn is interrupted, an error occurs, or steered input requires another step.
 8. Each step streams text and reasoning deltas, tool-call names and arguments, then executes tools (consecutive read-only calls in parallel up to the configured limit, others serially). Tool results are recorded as `FunctionCallOutput` in call order and fed back to the model; they are not re-sent to the UI except as tool-call updates.
 9. Every history item is written to the log before the event announcing it is emitted.
 10. When the turn ends, `handle_prompt` maps the end reason to `PromptResponse` (`prompt_outcome`):

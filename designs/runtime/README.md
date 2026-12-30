@@ -19,19 +19,18 @@ Only the turn loop writes history. `Session::restored` seeds history from a log;
 
 ## 2. Turn loop
 
-`run_turn_with` (`crates/core/src/turn/lifecycle.rs`) is the entry point:
+`run_turn_with` (`crates/core/src/turn/lifecycle.rs`) is the entry point. It is two steps that a caller can also take separately — `open_turn` records and announces the opening, `StartedTurn::run` settles the instruction and runs the requests — so a turn whose blocks or tools are still being resolved (the server waiting for MCP startup) can put its opening on the wire first:
 
-1. Claim the session (`begin_turn`), allocate a `TurnId`, and create a `Journal` bound to the session, log, and event sink.
+1. `open_turn` claims the session (`begin_turn`), allocates a `TurnId`, and creates a `Journal` bound to the session, log, and event sink.
 2. Read the sandbox level once; every tool call in this turn uses the same `SandboxPolicy`.
-3. Build the instruction blocks: the runtime defaults (`Role`, `Working style`, `Context`), the `Skills` catalog discovered from `cwd`, and caller sections such as MCP server instructions.
-4. If the session has no settled instruction, record `System` above the first turn and settle the rendered text. Otherwise keep the settled instruction unchanged.
-5. Compare the current blocks with the settled blocks, the last model label, the last sandbox mode, and the last context date to derive `ContextChange`s (time older than one hour, skills added/removed, MCP servers added/removed, model label changed, sandbox mode changed).
-6. Record the opening:
+3. Compare the current blocks (when the caller names them; a session whose blocks were never settled has nothing to diff), the last model label, the last sandbox mode, and the last context date to derive `ContextChange`s (time older than one hour, skills added/removed, MCP servers added/removed, model label changed, sandbox mode changed).
+4. Record the opening:
    - normal turn: `TurnStarted`, an `<env-context>` block on the first turn or `<env-context-update>` when changes exist, any steers left over from a previous turn, the user message, then images; take the opening mark and remember the input;
    - regeneration: `TurnStarted` only (the message is already in history);
    - wake turn: `TurnStarted`, an update block when changes exist, then a `<job-result>` block from queued job notices; if there are no notices the turn closes immediately as `Completed` without a model request.
-7. Run `drive`.
-8. Record `TurnEnded` and emit `TurnComplete` exactly once, even when the end record fails.
+5. `StartedTurn::run` builds the instruction blocks: the runtime defaults (`Role`, `Working style`, `Context`), the `Skills` catalog discovered from `cwd`, and caller sections such as MCP server instructions. If the session has no settled instruction, record `System` and settle the rendered text. Otherwise keep the settled instruction unchanged.
+6. Run `drive`.
+7. Record `TurnEnded` and emit `TurnComplete` exactly once, even when the end record fails.
 
 `drive` (`crates/core/src/turn/drive.rs`) repeats until the turn ends:
 

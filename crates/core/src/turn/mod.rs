@@ -31,7 +31,9 @@ mod lifecycle;
 mod step;
 
 pub use journal::Journal;
-pub use lifecycle::{run_turn, run_turn_after, run_turn_with, TurnOptions};
+pub use lifecycle::{
+    open_turn, run_turn, run_turn_after, run_turn_with, OpenOptions, StartedTurn, TurnOptions,
+};
 
 /// How many read-only tool calls one step runs at the same time by default.
 pub const DEFAULT_MAX_PARALLEL_TOOL_CALLS: usize = 10;

@@ -83,7 +83,7 @@ When the catalog changes between turns (a skill added or removed), the runtime i
 Per-session MCP connections are supplied by the client on `session/new`, `session/load`, and `session/resume` as the ACP `mcpServers` array.
 
 - The desktop builds that array from the catalog it manages through `_srud/unstable/mcp/*` (stored in `$SRUD_HOME/mcp.json`).
-- `session/new` registers the session and returns; connections run in the background (at most 4 concurrently, 30-second start timeout each). The first prompt waits up to 5 seconds for them.
+- `session/new` registers the session and returns; connections run in the background (at most 4 concurrently, 30-second start timeout each). The first turn records its opening before waiting up to 5 seconds for them, so its model request carries the tools the session started with.
 - Status is published as `_srud/unstable/session/mcp_status`; the aggregate is `ready` if at least one server connected, `failed` if none did, `connecting` while any is pending.
 - A server that connected contributes tools named `mcp__<server>__<tool>` and optional usage instructions under the `MCP servers` instruction section.
 - A session that already has connections keeps them; a session whose servers all failed is retried on load/resume. A re-attach republishes the last status.

@@ -22,7 +22,7 @@ use srud_core::session_event::{MessageId, SessionEvent};
 use srud_core::session_log::{RecordError, SessionLog, Volatile};
 use srud_core::tools::{RegisteredTool, Risk, Tool, ToolContext, ToolOutcome, ToolRegistry};
 use srud_core::types::{Event, EventSink, ResponseItem, Role, TurnEndReason, TurnInput};
-use srud_core::{run_turn, run_turn_with, TurnError, TurnOptions};
+use srud_core::{open_turn, run_turn, run_turn_with, OpenOptions, TurnError, TurnOptions};
 
 /// One recorded thing and what had been announced by the time it was written.
 #[derive(Debug, Clone, PartialEq)]
@@ -414,14 +414,30 @@ async fn the_turn_opens_and_closes_in_the_log() {
 
     let records = events(&log);
     assert!(
-        matches!(records.first(), Some(SessionEvent::System { .. })),
-        "the instruction is written before the turn opens: {:?}",
+        matches!(records.first(), Some(SessionEvent::TurnStarted { .. })),
+        "the turn opens the log: {:?}",
         records.first()
     );
     assert!(
-        matches!(records.get(1), Some(SessionEvent::TurnStarted { .. })),
-        "then the turn opens: {:?}",
-        records.get(1)
+        records
+            .iter()
+            .take(3)
+            .any(|entry| matches!(entry, SessionEvent::Item { .. })),
+        "its context block and input are written next: {:?}",
+        records
+    );
+    let system = records
+        .iter()
+        .position(|entry| matches!(entry, SessionEvent::System { .. }))
+        .expect("the instruction is written");
+    let step = records
+        .iter()
+        .position(|entry| matches!(entry, SessionEvent::StepStarted { .. }))
+        .expect("a step ran");
+    assert!(
+        system < step,
+        "the instruction is written before the first request: {:?}",
+        records
     );
     assert!(
         matches!(records.last(), Some(SessionEvent::TurnEnded { .. })),
@@ -429,6 +445,78 @@ async fn the_turn_opens_and_closes_in_the_log() {
         records.last()
     );
     assert!(log.ended_with(result.reason));
+}
+
+#[tokio::test]
+async fn a_turn_can_open_before_its_instruction_blocks_are_known() {
+    // The env-context block and the input reach the wire as soon as the turn
+    // opens; what the first request needs beyond them — the blocks the
+    // instruction is built from — is resolved afterwards.
+    let log = Volatile::new();
+    let timeline = Timeline::default();
+    let session = session();
+
+    let turn = open_turn(
+        &session,
+        TurnInput {
+            text: "hi".into(),
+            images: Vec::new(),
+        },
+        OpenOptions {
+            opening: None,
+            model: Some("Acme / Fast"),
+            wake: false,
+        },
+        None,
+        &log,
+        &timeline,
+    )
+    .await
+    .expect("the turn opens");
+
+    assert_eq!(
+        timeline.kinds(),
+        vec!["TurnStarted", "ContextBlock", "UserMessage"],
+        "the opening is recorded and announced before the blocks are settled"
+    );
+    assert!(
+        events(&log)
+            .iter()
+            .all(|entry| !matches!(entry, SessionEvent::System { .. })),
+        "the instruction waits for the blocks it is built from"
+    );
+
+    let sections = [srud_core::prompt::Section::new("Extra", "a caller block")];
+    let result = turn
+        .run(&sections, &Silent, &tools(), 10, None)
+        .await
+        .expect("the turn runs");
+    assert_eq!(result.reason, TurnEndReason::Completed);
+
+    let records = events(&log);
+    let system = records
+        .iter()
+        .find_map(|entry| match entry {
+            SessionEvent::System { content } => Some(content.clone()),
+            _ => None,
+        })
+        .expect("the instruction is written once the blocks are known");
+    assert!(
+        system.ends_with("# Extra\n\na caller block"),
+        "the blocks resolved after the opening are the ones the instruction holds: {system:?}"
+    );
+    let system_at = records
+        .iter()
+        .position(|entry| matches!(entry, SessionEvent::System { .. }))
+        .expect("recorded");
+    let step_at = records
+        .iter()
+        .position(|entry| matches!(entry, SessionEvent::StepStarted { .. }))
+        .expect("a step ran");
+    assert!(
+        system_at < step_at,
+        "the instruction precedes the first request: {records:?}"
+    );
 }
 
 #[tokio::test]
@@ -630,15 +718,16 @@ async fn every_announcement_has_a_record_written_first() {
     // Each of those was written before the next announcement was made. The two
     // streamed chunks share one record: they are fragments of one message, and it
     // is written when the message closes rather than per fragment. The instruction
-    // precedes all of them and is announced by nobody, so it is written first.
+    // is announced by nobody, and is written once the opening is on the wire and
+    // before the first step asks the model.
     let order: Vec<String> = log.beats().into_iter().map(|beat| beat.recorded).collect();
     assert_eq!(
         order,
         vec![
-            "system".to_string(),
             "turn_started".to_string(),
             "env_context".to_string(),
             "user_message".to_string(),
+            "system".to_string(),
             "step_started".to_string(),
             "assistant_message".to_string(),
             "step_ended".to_string(),
