@@ -1,14 +1,15 @@
 use chrono::Local;
+use tokio_util::sync::CancellationToken;
 
 use crate::client::ModelClient;
 use crate::context;
 use crate::permission::PermissionGate;
 use crate::prompt;
-use crate::session::Session;
+use crate::session::{ActiveTurnGuard, Session};
 use crate::session_log::{RecordError, SessionLog};
 use crate::tools::ToolRegistry;
-use crate::types::{Event, EventSink, ResponseItem, TurnEndReason, TurnInput};
-use srud_sandbox::SandboxLevel;
+use crate::types::{Event, EventSink, ResponseItem, TurnEndReason, TurnId, TurnInput};
+use srud_sandbox::{SandboxLevel, SandboxPolicy};
 
 use super::drive::drive;
 use super::instructions;
@@ -141,13 +142,71 @@ pub async fn run_turn_with(
     log: &dyn SessionLog,
     sink: &dyn EventSink,
 ) -> Result<TurnResult, TurnError> {
-    let sections = options.sections;
-    let opening = options.opening;
-    let model = options.model;
-    let wake = options.wake;
-    let max_parallel_tool_calls = options.max_parallel_tool_calls;
-    let gate = options.gate;
+    let opened = open_turn(
+        session,
+        input,
+        OpenOptions {
+            opening: options.opening,
+            model: options.model,
+            wake: options.wake,
+        },
+        Some(options.sections),
+        log,
+        sink,
+    )
+    .await?;
+    opened
+        .run(
+            options.sections,
+            client,
+            tools,
+            options.max_parallel_tool_calls,
+            options.gate,
+        )
+        .await
+}
 
+/// What opening a turn is told before the parts its model request needs.
+#[derive(Clone, Copy)]
+pub struct OpenOptions<'a> {
+    /// The history mark this turn answers, when its input is already recorded.
+    pub opening: Option<usize>,
+    /// The model this turn runs on, as the model itself should read it.
+    ///
+    /// Written into the session's opening context block, and reported as a
+    /// change on the first turn that runs under a different one.
+    pub model: Option<&'a str>,
+    /// Whether this turn answers background job completions instead of a user
+    /// message.
+    pub wake: bool,
+}
+
+/// Opens a turn: records and announces what it answers, and returns the handle
+/// that runs its requests.
+///
+/// What the model request needs beyond the input — the instruction blocks and
+/// the tool set — is not an argument here. A caller that cannot name them yet
+/// awaits whatever supplies them between this call and [`StartedTurn::run`],
+/// while the turn's context block and input are already recorded and on the
+/// wire.
+///
+/// `sections` are the blocks the turn settles its instruction with, when they
+/// are known. `None` is for a turn that opens a session whose blocks no earlier
+/// turn has settled: nothing is compared against them on that turn, so the
+/// opening does not need them and the caller passes the blocks to
+/// [`StartedTurn::run`] instead.
+///
+/// # Errors
+///
+/// As [`run_turn`].
+pub async fn open_turn<'a>(
+    session: &'a Session,
+    input: TurnInput,
+    options: OpenOptions<'_>,
+    sections: Option<&[prompt::Section]>,
+    log: &'a dyn SessionLog,
+    sink: &'a dyn EventSink,
+) -> Result<StartedTurn<'a>, TurnError> {
     let guard = session.begin_turn().ok_or(TurnError::Busy)?;
     let cancel = guard.cancellation();
     let turn_id = session.allocate_turn();
@@ -158,43 +217,6 @@ pub async fn run_turn_with(
     // this turn runs under the same boundary.
     let sandbox_level = journal.session().sandbox();
     let sandbox = sandbox_level.policy(journal.session().cwd());
-
-    // The instruction is chosen here and handed down, rather than rebuilt inside
-    // `drive`, so the instruction recorded and the instruction sent are rendered
-    // from one value. Built in both places they would agree only until one of them
-    // was changed, and a log holding a different prefix from the one sent is worse
-    // than no log at all.
-    let instructions = instructions::build(journal.session().cwd(), sections);
-    let blocks = instructions.blocks;
-    let rendered = instructions.rendered;
-    // Read before the match: a guard held across the record below would make the
-    // turn's future non-`Send`, and the state lock must not span an await anyway.
-    let settled = journal.session().state().instruction().map(str::to_owned);
-    let instruction = match settled {
-        Some(settled) => settled,
-        None => {
-            // Written once, above every turn. Emptiness is the test for whether
-            // this is the first: nothing is recorded before the turn's own
-            // opening, so an empty history means no turn has contributed an item
-            // yet. If a turn opens and then fails to record an item, the history
-            // stays empty while the log already holds a turn, and the next turn
-            // writes a second instruction — the reader takes the last, and the
-            // bytes are the same either way.
-            //
-            // A turn that opens on a message already said is not the first: its
-            // history holds what that message opened with, instruction and context
-            // block included.
-            let first = journal.session().state().is_empty();
-            if first {
-                journal
-                    .record_system(&rendered)
-                    .await
-                    .map_err(TurnError::Unrecordable)?;
-            }
-            journal.session().state().set_instruction(rendered.clone());
-            rendered
-        }
-    };
 
     // Recomputed every turn: a skill or a server can appear or vanish between
     // turns, and the instruction the model was sent cannot say so. The request
@@ -216,9 +238,20 @@ pub async fn run_turn_with(
             context::last_time(state.history()),
         )
     };
-    let mut changes = previous.map_or_else(Vec::new, |previous| {
-        prompt::context_changes(&previous, &blocks, last_time, now)
-    });
+    let built = sections.map(|sections| instructions::build(journal.session().cwd(), sections));
+    if previous.is_some() {
+        debug_assert!(
+            built.is_some(),
+            "a session with settled blocks names the sections it renders"
+        );
+    }
+    let mut changes = match (previous.as_deref(), built.as_ref()) {
+        (Some(previous), Some(current)) => {
+            prompt::context_changes(previous, &current.blocks, last_time, now)
+        }
+        _ => Vec::new(),
+    };
+    let model = options.model;
     if let (Some(previous), Some(current)) = (previous_model.as_deref(), model) {
         if previous != current {
             changes.push(prompt::ContextChange::ModelChanged {
@@ -231,20 +264,15 @@ pub async fn run_turn_with(
             mode: sandbox_level,
         });
     }
-    {
-        let mut state = journal.session().state();
-        state.set_sections(blocks.clone());
-        state.set_model_label(model.map(str::to_owned));
-    }
 
-    // Everything up to the model's first request is recorded before it is announced.
-    // Any failure here leaves a turn that opened in the log and never closed,
-    // which every later reader would treat as unfinished — so the two openings are
-    // handled together, and a failure in either closes the turn before reporting.
-    let opened = if wake {
+    // Everything the turn answers with is recorded before it is announced. Any
+    // failure here leaves a turn that opened in the log and never closed, which
+    // every later reader would treat as unfinished — so the openings are handled
+    // together, and a failure in either closes the turn before reporting.
+    let opened = if options.wake {
         open_wake(&journal, &changes).await
     } else {
-        match opening {
+        match options.opening {
             Some(_) => reopen(&journal).await.map(|()| Opened::Answered),
             None => open(&journal, &input, &changes, model, sandbox_level)
                 .await
@@ -260,43 +288,143 @@ pub async fn run_turn_with(
             return Err(TurnError::Unrecordable(err));
         }
     };
-    // A wake turn another consumer already emptied has nothing to answer. It
-    // closes without a request rather than sending the model an inputless one.
-    if opened == Opened::Empty {
-        let _ = journal.end(TurnEndReason::Completed, None).await;
+
+    Ok(StartedTurn {
+        session,
+        sink,
+        journal,
+        _guard: guard,
+        cancel,
+        turn_id,
+        sandbox,
+        opened,
+        model: model.map(str::to_owned),
+        built,
+    })
+}
+
+/// A turn whose opening is recorded and announced, waiting for the parts its
+/// model request needs.
+///
+/// A handle dropped without [`StartedTurn::run`] releases the session for the
+/// next turn and leaves the turn open in the log; [`StartedTurn::run`] is what
+/// closes it.
+pub struct StartedTurn<'a> {
+    session: &'a Session,
+    sink: &'a dyn EventSink,
+    journal: Journal<'a>,
+    /// Held for the turn's life: dropping it frees the session's turn slot.
+    _guard: ActiveTurnGuard<'a>,
+    cancel: CancellationToken,
+    turn_id: TurnId,
+    sandbox: SandboxPolicy,
+    opened: Opened,
+    /// The model label this turn names to the model.
+    model: Option<String>,
+    /// The blocks built when the caller named the sections at open.
+    built: Option<instructions::Instructions>,
+}
+
+impl StartedTurn<'_> {
+    /// Settles the instruction and runs the turn's requests.
+    ///
+    /// `sections` are the blocks the instruction is built from: those named at
+    /// open are used as they are, and this call renders them from `sections`
+    /// only when open was given none.
+    ///
+    /// # Errors
+    ///
+    /// [`TurnError::Unrecordable`] if the log refused the instruction record.
+    pub async fn run(
+        self,
+        sections: &[prompt::Section],
+        client: &dyn ModelClient,
+        tools: &ToolRegistry,
+        max_parallel_tool_calls: usize,
+        gate: Option<&dyn PermissionGate>,
+    ) -> Result<TurnResult, TurnError> {
+        let StartedTurn {
+            session,
+            sink,
+            journal,
+            _guard,
+            cancel,
+            turn_id,
+            sandbox,
+            opened,
+            model,
+            built,
+        } = self;
+
+        // The instruction is rendered once and handed down, rather than rebuilt
+        // inside `drive`, so the instruction recorded and the instruction sent
+        // come from one value. A log holding a different prefix from the one
+        // sent is worse than no log at all.
+        let instructions = built.unwrap_or_else(|| instructions::build(session.cwd(), sections));
+        let blocks = instructions.blocks;
+        let rendered = instructions.rendered;
+        // Read before the record below: a guard held across the await would make
+        // the turn's future non-`Send`, and the state lock must not span an await
+        // anyway.
+        let settled = session.state().instruction().map(str::to_owned);
+        let instruction = match settled {
+            Some(settled) => settled,
+            None => {
+                // Written once per session, before the first request the model
+                // reads it in. A log restored without one gets it on the next
+                // turn; the reader takes the last record either way.
+                if let Err(err) = journal.record_system(&rendered).await {
+                    let _ = journal.end(TurnEndReason::Error, None).await;
+                    return Err(TurnError::Unrecordable(err));
+                }
+                session.state().set_instruction(rendered.clone());
+                rendered
+            }
+        };
+        {
+            let mut state = session.state();
+            state.set_sections(blocks);
+            state.set_model_label(model);
+        }
+
+        // A wake turn another consumer already emptied has nothing to answer. It
+        // closes without a request rather than sending the model an inputless one.
+        if opened == Opened::Empty {
+            let _ = journal.end(TurnEndReason::Completed, None).await;
+            sink.emit(Event::TurnComplete {
+                turn_id,
+                reason: TurnEndReason::Completed,
+            });
+            return Ok(TurnResult {
+                turn_id,
+                reason: TurnEndReason::Completed,
+                error: None,
+            });
+        }
+
+        let policy = super::step::StepPolicy {
+            sandbox: &sandbox,
+            max_parallel_tool_calls,
+            gate,
+        };
+        let failure = drive(&journal, client, tools, &cancel, &instruction, policy).await;
+
+        // The end is announced even when it could not be recorded. A log one record
+        // short is recoverable; a turn left open on the wire is not, because the
+        // caller waits on this turn to close.
+        let _ = journal.end(failure.reason, failure.detail.clone()).await;
+
         sink.emit(Event::TurnComplete {
             turn_id,
-            reason: TurnEndReason::Completed,
+            reason: failure.reason,
         });
-        return Ok(TurnResult {
+
+        Ok(TurnResult {
             turn_id,
-            reason: TurnEndReason::Completed,
-            error: None,
-        });
+            reason: failure.reason,
+            error: failure.detail,
+        })
     }
-
-    let policy = super::step::StepPolicy {
-        sandbox: &sandbox,
-        max_parallel_tool_calls,
-        gate,
-    };
-    let failure = drive(&journal, client, tools, &cancel, &instruction, policy).await;
-
-    // The end is announced even when it could not be recorded. A log one record
-    // short is recoverable; a turn left open on the wire is not, because the
-    // caller waits on this turn to close.
-    let _ = journal.end(failure.reason, failure.detail.clone()).await;
-
-    sink.emit(Event::TurnComplete {
-        turn_id,
-        reason: failure.reason,
-    });
-
-    Ok(TurnResult {
-        turn_id,
-        reason: failure.reason,
-        error: failure.detail,
-    })
 }
 
 /// Records one context block and announces it.

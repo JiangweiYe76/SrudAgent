@@ -204,14 +204,15 @@ impl<'a> Journal<'a> {
     /// a reader rebuilding a model request needs it, and the request cannot be
     /// rebuilt without it.
     ///
-    /// Written above the first turn rather than inside it because it is the
-    /// session's prefix, not part of any turn's conversation — and because a
-    /// reader should not have to know that only the first turn's copy counts.
+    /// Written once per session, before the first request the model reads it in,
+    /// rather than as part of any turn's conversation: it is the session's prefix,
+    /// and a reader should not have to know that only the first turn's copy counts.
     ///
     /// # Errors
     ///
-    /// If the log refuses the record. The turn has not opened and nothing has been
-    /// announced, so refusing here leaves no trace to take back.
+    /// If the log refuses the record. The turn has already opened and announced
+    /// its input by the time the instruction is settled, so the caller closes it
+    /// with an error before reporting.
     pub async fn record_system(&self, content: &str) -> Result<(), RecordError> {
         self.log
             .record(&crate::session_event::SessionEvent::system(content))

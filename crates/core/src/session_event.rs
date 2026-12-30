@@ -52,8 +52,9 @@
 //! reader wanting to tell context from conversation has to look at the content.
 //!
 //! The system instruction is also not an `Item`, and is recorded once as
-//! [`SessionEvent::System`] above the turns instead. The title is likewise its
-//! own record, since it changes after the session is written.
+//! [`SessionEvent::System`] before the first request the model reads it in. The
+//! title is likewise its own record, since it changes after the session is
+//! written.
 
 use std::path::PathBuf;
 
