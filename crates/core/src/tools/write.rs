@@ -115,6 +115,11 @@ impl Tool for WriteTool {
                 return Ok(ToolOutcome::failure(write_failure(&path, &err)));
             }
         }
+        // Checked again now the directories exist, so the boundary sees the
+        // path the kernel is about to open.
+        if let Some(message) = denied_write(ctx, &path) {
+            return Ok(ToolOutcome::failure(message));
+        }
         // The directory may be the slow part on a network drive, so the token is
         // read again before the file itself changes. A directory already made
         // above it stays if the stop arrives here — empty, and reused by the next
@@ -522,6 +527,29 @@ mod tests {
         let message = refusal(&outcome);
         assert!(message.contains("writable roots"), "{message}");
         assert!(!outside.exists(), "nothing was written outside the roots");
+    }
+
+    #[tokio::test]
+    async fn a_bounded_session_refuses_parent_dirs_after_a_missing_directory() {
+        let dir = scratch("bounded-parent-dirs");
+        let escape = dir.join("zzz/../../../../srud-write-escape.txt");
+        let outcome = WriteTool
+            .call(
+                &bounded_ctx(&dir),
+                serde_json::json!({
+                    "path": escape.display().to_string(),
+                    "content": "no"
+                }),
+            )
+            .await
+            .expect("the arguments match the schema");
+
+        let message = refusal(&outcome);
+        assert!(message.contains("writable roots"), "{message}");
+        assert!(
+            !dir.join("zzz").exists(),
+            "the refused call created no directory"
+        );
     }
 
     #[tokio::test]

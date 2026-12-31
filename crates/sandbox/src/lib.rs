@@ -11,7 +11,7 @@
 //! Network access is left as this machine has it.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -142,13 +142,15 @@ impl BoundedPolicy {
     ///
     /// A path that does not exist yet is resolved through its nearest existing
     /// ancestor, so a write cannot escape by naming a directory that is created
-    /// later in the same call.
+    /// later in the same call. A path that cannot be resolved safely is refused.
     #[must_use]
     pub fn allows_write(&self, path: &Path) -> bool {
         if self.mode == SandboxMode::ReadOnly {
             return false;
         }
-        let target = canonical_with_missing_tail(path);
+        let Some(target) = canonical_with_missing_tail(path) else {
+            return false;
+        };
         self.writable_roots
             .iter()
             .any(|root| target.starts_with(root))
@@ -256,24 +258,84 @@ fn canonical_existing(path: &Path) -> Option<PathBuf> {
     std::fs::canonicalize(path).ok()
 }
 
-/// Canonicalises the nearest existing ancestor and reattaches the missing tail.
-fn canonical_with_missing_tail(path: &Path) -> PathBuf {
+/// The number of symlinks a path may follow before it is refused.
+///
+/// Mirrors the limit Linux enforces with `ELOOP`, so a link cycle cannot trap
+/// the resolution in a loop.
+const MAX_SYMLINK_HOPS: usize = 40;
+
+/// One component of a path that has no existing entry to canonicalise.
+enum Step {
+    /// A `..` that pops the last resolved component.
+    Parent,
+    /// A name to append, or a symlink to follow once found.
+    Name(OsString),
+}
+
+/// Canonicalises `path`, resolving components that do not exist yet.
+///
+/// The nearest existing ancestor is canonicalised first, then the rest of the
+/// path is replayed in order: `.` is dropped, `..` pops the last resolved
+/// component, and a symlink is read and followed so a link whose target does
+/// not exist cannot be mistaken for a plain file name. Returns `None` when the
+/// path cannot be resolved safely: a symlink cycle, an unreadable link, or a
+/// path with no ancestor to anchor it.
+fn canonical_with_missing_tail(path: &Path) -> Option<PathBuf> {
+    let mut hops = MAX_SYMLINK_HOPS;
+    resolve_with_budget(path, &mut hops)
+}
+
+/// Resolves `path` while spending from the symlink hop budget.
+fn resolve_with_budget(path: &Path, hops: &mut usize) -> Option<PathBuf> {
+    let (mut resolved, mut tail) = nearest_existing_ancestor(path)?;
+    while let Some(step) = tail.pop() {
+        match step {
+            Step::Parent => {
+                resolved.pop();
+            }
+            Step::Name(name) => {
+                let candidate = resolved.join(&name);
+                let is_symlink = std::fs::symlink_metadata(&candidate)
+                    .is_ok_and(|metadata| metadata.file_type().is_symlink());
+                if !is_symlink {
+                    resolved.push(name);
+                    continue;
+                }
+                *hops = hops.checked_sub(1)?;
+                let target = std::fs::read_link(&candidate).ok()?;
+                let mut next = if target.is_absolute() {
+                    target
+                } else {
+                    resolved.join(target)
+                };
+                for rest in tail.drain(..).rev() {
+                    match rest {
+                        Step::Parent => next.push(".."),
+                        Step::Name(name) => next.push(name),
+                    }
+                }
+                return resolve_with_budget(&next, hops);
+            }
+        }
+    }
+    Some(resolved)
+}
+
+/// Canonicalises the nearest existing ancestor of `path` and returns the
+/// components still to apply as a stack: popping yields them in path order.
+fn nearest_existing_ancestor(path: &Path) -> Option<(PathBuf, Vec<Step>)> {
     let mut tail = Vec::new();
     let mut current = path.to_path_buf();
     loop {
         match std::fs::canonicalize(&current) {
-            Ok(mut resolved) => {
-                for component in tail.iter().rev() {
-                    resolved.push(component);
-                }
-                return resolved;
-            }
+            Ok(resolved) => return Some((resolved, tail)),
             Err(_) => {
-                let Some(parent) = current.parent() else {
-                    return path.to_path_buf();
-                };
-                if let Some(name) = current.file_name() {
-                    tail.push(name.to_os_string());
+                let parent = current.parent()?;
+                match current.components().next_back()? {
+                    Component::ParentDir => tail.push(Step::Parent),
+                    Component::CurDir => {}
+                    Component::Normal(name) => tail.push(Step::Name(name.to_os_string())),
+                    Component::RootDir | Component::Prefix(_) => return None,
                 }
                 current = parent.to_path_buf();
             }
@@ -360,6 +422,61 @@ mod tests {
             panic!("workspace write is bounded");
         };
         assert!(bounded.allows_write(&dir.join("new/dir/file.txt")));
+    }
+
+    #[test]
+    fn a_parent_dir_after_a_missing_directory_is_resolved() {
+        let dir = scratch("missing-parent");
+        let policy = SandboxLevel::WorkspaceWrite.policy(&dir);
+        let SandboxPolicy::Bounded(bounded) = policy else {
+            panic!("workspace write is bounded");
+        };
+        assert!(
+            bounded.allows_write(&dir.join("zzz/../inside.txt")),
+            "a missing directory followed by .. stays inside the root"
+        );
+        assert!(
+            !bounded.allows_write(&dir.join("zzz/../../../../srud-escape.txt")),
+            ".. components after a missing directory cannot climb out of the root"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_symlink_out_of_the_roots_is_refused() {
+        let dir = scratch("dangling-symlink");
+        let link = dir.join("link");
+        let outside = std::env::temp_dir()
+            .parent()
+            .expect("temp parent")
+            .join("srud-outside.txt");
+        std::os::unix::fs::symlink(&outside, &link).expect("symlink");
+        let policy = SandboxLevel::WorkspaceWrite.policy(&dir);
+        let SandboxPolicy::Bounded(bounded) = policy else {
+            panic!("workspace write is bounded");
+        };
+        assert!(
+            !bounded.allows_write(&link),
+            "a dangling symlink cannot carry a write past the roots"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_loop_is_refused() {
+        let dir = scratch("symlink-loop");
+        let first = dir.join("first");
+        let second = dir.join("second");
+        std::os::unix::fs::symlink(&second, &first).expect("symlink");
+        std::os::unix::fs::symlink(&first, &second).expect("symlink");
+        let policy = SandboxLevel::WorkspaceWrite.policy(&dir);
+        let SandboxPolicy::Bounded(bounded) = policy else {
+            panic!("workspace write is bounded");
+        };
+        assert!(
+            !bounded.allows_write(&first.join("file.txt")),
+            "a symlink cycle is refused instead of followed forever"
+        );
     }
 
     #[test]
